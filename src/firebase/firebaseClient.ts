@@ -1,5 +1,13 @@
 import { initializeApp } from 'firebase/app';
 import {
+  createUserWithEmailAndPassword,
+  getAuth,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signOut,
+  updateProfile,
+} from 'firebase/auth';
+import {
   doc,
   getDoc,
   getDocFromServer,
@@ -131,6 +139,14 @@ export interface FirestoreErrorInfo {
   path: string | null;
   authInfo: {
     userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: Array<{
+      providerId?: string | null;
+      email?: string | null;
+    }>;
   };
 }
 
@@ -150,6 +166,7 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const auth = getAuth(app);
 
 let activeFarmerKeyForErrors: string | null = null;
 const farmersNeedingCreatedAtBackfill = new Set<string>();
@@ -161,10 +178,20 @@ function buildFirestoreErrorInfo(
   operationType: OperationType,
   path: string | null
 ): FirestoreErrorInfo {
+  const currentUser = auth.currentUser;
   return {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: activeFarmerKeyForErrors,
+      userId: activeFarmerKeyForErrors ?? currentUser?.uid ?? null,
+      email: currentUser?.email ?? null,
+      emailVerified: currentUser?.emailVerified ?? null,
+      isAnonymous: currentUser?.isAnonymous ?? null,
+      tenantId: currentUser?.tenantId ?? null,
+      providerInfo:
+        currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) ?? [],
     },
     operationType,
     path,
@@ -191,6 +218,36 @@ export function logFirestoreListenerError(
 }
 
 export function formatAuthErrorMessage(error: unknown, fallback: string): string {
+  const code = (error as { code?: string } | null)?.code ?? '';
+  if (code === 'auth/invalid-email') {
+    return 'Please enter a valid email address.';
+  }
+  if (code === 'auth/email-already-in-use') {
+    return 'An account with this email already exists. Switch to Sign In or click Forgot Password.';
+  }
+  if (code === 'auth/weak-password') {
+    return 'Password must be at least 6 characters long.';
+  }
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found'
+  ) {
+    return 'Incorrect email or password. Use "Forgot Password?" to receive a reset link via email.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Too many login attempts. Please wait a minute and try again.';
+  }
+  if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+    return 'Email & Password sign-in is not enabled in Firebase Console yet (Authentication -> Sign-in method -> Email/Password). Use Name + Passcode below or ask your admin to enable it.';
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return 'This website domain is not yet added under Firebase Console -> Authentication -> Settings -> Authorized domains.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Unable to reach the authentication server right now. Check your internet connection and try again.';
+  }
+
   const raw = error instanceof Error ? error.message : String(error ?? '');
   let inner = raw;
   if (raw.trim().startsWith('{')) {
@@ -213,7 +270,7 @@ export function formatAuthErrorMessage(error: unknown, fallback: string): string
     return 'Unable to reach the farm server right now. Check your internet connection and try again.';
   }
   if (lower.includes('missing or insufficient permissions') || lower.includes('permission-denied')) {
-    return 'Account verification was blocked by server security rules. Double-check your name and passcode, or refresh and try again.';
+    return 'Account verification was blocked by server security rules. Double-check your details, or refresh and try again.';
   }
   if (inner && !inner.trim().startsWith('{')) {
     return inner;
@@ -342,6 +399,28 @@ export async function deriveParentKey(pseudonym: string, passcode: string): Prom
 export async function deriveAdminKey(adminName: string, passcode: string): Promise<string> {
   const normalizedName = adminName.trim().toLowerCase();
   return sha256Material(`gamex-elnino-admin:${normalizedName}\0${passcode}`);
+}
+
+export async function deriveAuthAccountKey(firebaseUid: string): Promise<string> {
+  return sha256Material(`gamex-elnino-auth-uid:${firebaseUid.trim()}`);
+}
+
+export async function signOutFirebaseAuth(): Promise<void> {
+  try {
+    if (auth.currentUser) {
+      await signOut(auth);
+    }
+  } catch {
+    // ignore sign-out errors
+  }
+}
+
+export async function sendEmailPasswordReset(rawEmail: string): Promise<void> {
+  const cleanEmail = rawEmail.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error('Please enter a valid email address.');
+  }
+  await sendPasswordResetEmail(auth, cleanEmail);
 }
 
 export function normalizeSchoolKey(schoolName: string): string {
@@ -1046,6 +1125,425 @@ export async function loginOrCreateParent(
     schoolName,
     grade: cleanGrades.join(', '),
     grades: cleanGrades,
+    initialWalletBalanceZar: 0,
+    initialAdoptedPets: [],
+  });
+
+  return { profile, isReturning: false };
+}
+
+export interface EmailStudentAuthPayload {
+  mode: 'signin' | 'register';
+  email: string;
+  password: string;
+  farmerName?: string;
+  meta?: StudentLoginMetadata;
+}
+
+export interface EmailParentAuthPayload {
+  mode: 'signin' | 'register';
+  email: string;
+  password: string;
+  role?: SupporterRole;
+  pseudonym?: string;
+  schoolName?: string;
+  grades?: SchoolGrade[];
+}
+
+export async function checkEmailAccountRoleConflict(
+  accountKey: string,
+  expectedRole: 'student' | 'parent' | 'admin'
+): Promise<void> {
+  if (expectedRole !== 'student') {
+    const farmerSnap = await getDoc(doc(db, 'farmers', accountKey));
+    if (farmerSnap.exists()) {
+      await signOutFirebaseAuth();
+      throw new Error(
+        'This email is registered as a Student account. Please switch to the Student tab.'
+      );
+    }
+  }
+  if (expectedRole !== 'parent') {
+    const parentSnap = await getDoc(doc(db, 'parents', accountKey));
+    if (parentSnap.exists()) {
+      await signOutFirebaseAuth();
+      throw new Error(
+        'This email is registered as a Parent/Supporter account. Please switch to the Parent tab.'
+      );
+    }
+  }
+  if (expectedRole !== 'admin') {
+    const adminSnap = await getDoc(doc(db, 'admins', accountKey));
+    if (adminSnap.exists()) {
+      await signOutFirebaseAuth();
+      throw new Error(
+        'This email is registered as an Admin account. Please switch to the Admin tab.'
+      );
+    }
+  }
+}
+
+export async function loginOrRegisterStudentWithEmail(
+  payload: EmailStudentAuthPayload
+): Promise<{ profile: FarmerProfile; isReturning: boolean }> {
+  const cleanEmail = payload.email.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (payload.password.length < 6) {
+    throw new Error('Password must be at least 6 characters.');
+  }
+
+  const emailPrefixName = cleanEmail.split('@')[0]?.slice(0, 40) || 'Farmer';
+  const requestedName = (payload.farmerName ?? '').trim().slice(0, 40);
+  const cleanSchoolName = payload.meta ? payload.meta.schoolName.trim().slice(0, 100) : '';
+  const schoolKey = cleanSchoolName ? normalizeSchoolKey(cleanSchoolName) : '';
+  const cleanGrade =
+    payload.meta && VALID_SCHOOL_GRADES.has(payload.meta.grade) ? payload.meta.grade : undefined;
+  const cleanTeacherName = payload.meta?.teacherName
+    ? payload.meta.teacherName.trim().slice(0, 60)
+    : '';
+
+  if (payload.mode === 'register') {
+    if (!requestedName) {
+      throw new Error('Please enter your Farmer Name to create your account.');
+    }
+    if (!cleanSchoolName) {
+      throw new Error('Please enter your School Name to create your account.');
+    }
+  }
+
+  const credential =
+    payload.mode === 'register'
+      ? await createUserWithEmailAndPassword(auth, cleanEmail, payload.password)
+      : await signInWithEmailAndPassword(auth, cleanEmail, payload.password);
+
+  if (payload.mode === 'register' && requestedName) {
+    await updateProfile(credential.user, { displayName: requestedName }).catch(() => {});
+  }
+
+  const farmerKey = await deriveAuthAccountKey(credential.user.uid);
+  activeFarmerKeyForErrors = farmerKey;
+
+  await checkEmailAccountRoleConflict(farmerKey, 'student');
+
+  const path = `farmers/${farmerKey}`;
+  const ref = doc(db, 'farmers', farmerKey);
+  let snap;
+  try {
+    snap = await getDoc(ref);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+
+  const fallbackDisplayName =
+    requestedName || credential.user.displayName?.trim().slice(0, 40) || emailPrefixName;
+
+  if (snap.exists()) {
+    const data = snap.data() as Record<string, unknown>;
+    if (!data.createdAt) {
+      farmersNeedingCreatedAtBackfill.add(farmerKey);
+    }
+
+    if (cleanSchoolName && cleanGrade) {
+      const metadataChanged =
+        data.role !== 'student' ||
+        data.schoolName !== cleanSchoolName ||
+        data.schoolKey !== schoolKey ||
+        data.grade !== cleanGrade ||
+        (Boolean(cleanTeacherName) && data.teacherName !== cleanTeacherName) ||
+        !data.createdAt;
+      if (metadataChanged) {
+        const studentMetaUpdate: Record<string, unknown> = {
+          role: 'student',
+          schoolName: cleanSchoolName,
+          schoolKey,
+          grade: cleanGrade,
+          updatedAt: serverTimestamp(),
+        };
+        if (cleanTeacherName) {
+          studentMetaUpdate.teacherName = cleanTeacherName;
+        }
+        if (!data.createdAt) {
+          studentMetaUpdate.createdAt = serverTimestamp();
+        }
+        try {
+          await updateDoc(ref, studentMetaUpdate);
+          farmersNeedingCreatedAtBackfill.delete(farmerKey);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, path);
+        }
+      }
+    }
+
+    const baseProfile = hydrateFarmerProfileFromDoc(farmerKey, fallbackDisplayName, data);
+    const resolvedSchoolName = cleanSchoolName || baseProfile.schoolName;
+    const resolvedSchoolKey = schoolKey || baseProfile.schoolKey;
+    const resolvedGrade = cleanGrade || baseProfile.grade;
+    const resolvedTeacher = cleanTeacherName || baseProfile.teacherName;
+
+    const profile: FarmerProfile = {
+      ...baseProfile,
+      ...(resolvedSchoolName ? { schoolName: resolvedSchoolName } : {}),
+      ...(resolvedSchoolKey ? { schoolKey: resolvedSchoolKey } : {}),
+      ...(resolvedGrade ? { grade: resolvedGrade } : {}),
+      ...(resolvedTeacher ? { teacherName: resolvedTeacher } : {}),
+    };
+
+    await syncUnifiedUserAccount({
+      uid: farmerKey,
+      name: profile.farmerName,
+      role: 'student',
+      schoolId: resolvedSchoolKey ?? 'community',
+      schoolName: resolvedSchoolName ?? 'Community School',
+      grade: resolvedGrade ?? 'Grade 4',
+    });
+
+    void syncLeaderboardStudent(profile).catch((err) => {
+      console.error('Failed to sync email student to leaderboard:', err);
+    });
+
+    return { profile, isReturning: true };
+  }
+
+  const initialRackSize = 2;
+  const freshProfile: FarmerProfile = {
+    farmerKey,
+    farmerName: fallbackDisplayName,
+    activeZone: 'kitchen',
+    kitchenStep: 'GET_SAW',
+    rackSize: initialRackSize,
+    tiers: sanitizeTiers([], initialRackSize),
+    totalHarvestedCount: 0,
+    jojoInstalled: false,
+    jojoLitres: 18,
+    jojoCapacity: 60,
+    shadeClothInstalled: false,
+    windbreakInstalled: false,
+    stormBraceInstalled: false,
+    weatherMode: 'normal',
+    litresSaved: 0,
+    foodServings: 0,
+    door3: { ...DEFAULT_DOOR3_PROGRESS },
+    compostYieldsSinceRefresh: 0,
+    compostCycleCount: 0,
+    bestCompetitionMs: null,
+    builtRacks: [],
+    ecoBuilderPoints: 0,
+    solar: { ...DEFAULT_SOLAR_PROGRESS },
+    role: 'student',
+    ...(cleanSchoolName ? { schoolName: cleanSchoolName, schoolKey } : {}),
+    ...(cleanGrade ? { grade: cleanGrade } : {}),
+    ...(cleanTeacherName ? { teacherName: cleanTeacherName } : {}),
+  };
+
+  try {
+    const { door3, solar, ...baseFields } = freshProfile;
+    await setDoc(ref, {
+      ...baseFields,
+      ...serializeDoor3(door3),
+      ...(hasNonDefaultSolar(solar) ? serializeSolar(solar) : {}),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    farmersNeedingCreatedAtBackfill.delete(farmerKey);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+
+  await syncUnifiedUserAccount({
+    uid: farmerKey,
+    name: freshProfile.farmerName,
+    role: 'student',
+    schoolId: schoolKey || 'community',
+    schoolName: cleanSchoolName || 'Community School',
+    grade: cleanGrade ?? 'Grade 4',
+  });
+
+  void syncLeaderboardStudent(freshProfile).catch((err) => {
+    console.error('Failed to sync new email student to leaderboard:', err);
+  });
+
+  return { profile: freshProfile, isReturning: false };
+}
+
+export async function loginOrRegisterParentWithEmail(
+  payload: EmailParentAuthPayload
+): Promise<{ profile: ParentProfile; isReturning: boolean }> {
+  const cleanEmail = payload.email.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (payload.password.length < 6) {
+    throw new Error('Password must be at least 6 characters.');
+  }
+
+  const emailPrefixName = cleanEmail.split('@')[0]?.slice(0, 40) || 'Parent';
+  const requestedPseudonym = (payload.pseudonym ?? '').trim().slice(0, 40);
+  const requestedSchoolName = (payload.schoolName ?? '').trim().slice(0, 100);
+  const cleanRole: SupporterRole =
+    payload.role && VALID_SUPPORTER_ROLES.has(payload.role) ? payload.role : 'parent';
+
+  const cleanGrades: SchoolGrade[] = [];
+  for (const g of payload.grades ?? []) {
+    if (VALID_SCHOOL_GRADES.has(g) && !cleanGrades.includes(g)) {
+      cleanGrades.push(g);
+    }
+  }
+
+  if (payload.mode === 'register') {
+    if (!requestedPseudonym) {
+      throw new Error('Please enter a Supporter / Parent name.');
+    }
+    if (!requestedSchoolName) {
+      throw new Error("Please enter your child's School Name.");
+    }
+  }
+
+  const credential =
+    payload.mode === 'register'
+      ? await createUserWithEmailAndPassword(auth, cleanEmail, payload.password)
+      : await signInWithEmailAndPassword(auth, cleanEmail, payload.password);
+
+  if (payload.mode === 'register' && requestedPseudonym) {
+    await updateProfile(credential.user, { displayName: requestedPseudonym }).catch(() => {});
+  }
+
+  const parentKey = await deriveAuthAccountKey(credential.user.uid);
+  activeFarmerKeyForErrors = parentKey;
+
+  await checkEmailAccountRoleConflict(parentKey, 'parent');
+
+  const path = `parents/${parentKey}`;
+  const ref = doc(db, 'parents', parentKey);
+  let snap;
+  try {
+    snap = await getDoc(ref);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+
+  if (snap.exists()) {
+    const existingData = snap.data() as Record<string, unknown>;
+    const existingWallet =
+      typeof existingData.walletBalanceZar === 'number' &&
+      Number.isFinite(existingData.walletBalanceZar)
+        ? Math.max(0, existingData.walletBalanceZar)
+        : 0;
+    const existingPets = Array.isArray(existingData.adoptedPets)
+      ? (existingData.adoptedPets as unknown[])
+      : [];
+    const existingSchoolName =
+      typeof existingData.schoolName === 'string' && existingData.schoolName.trim()
+        ? existingData.schoolName.trim()
+        : 'Community School';
+    const existingGrades = Array.isArray(existingData.grades)
+      ? (existingData.grades as unknown[]).filter(
+          (g): g is SchoolGrade => typeof g === 'string' && VALID_SCHOOL_GRADES.has(g as SchoolGrade)
+        )
+      : [];
+
+    const resolvedRole: SupporterRole =
+      payload.role && VALID_SUPPORTER_ROLES.has(payload.role)
+        ? payload.role
+        : typeof existingData.role === 'string' &&
+            VALID_SUPPORTER_ROLES.has(existingData.role as SupporterRole)
+          ? (existingData.role as SupporterRole)
+          : 'parent';
+    const resolvedPseudonym =
+      requestedPseudonym ||
+      (typeof existingData.pseudonym === 'string' && existingData.pseudonym.trim()
+        ? existingData.pseudonym.trim()
+        : credential.user.displayName?.trim().slice(0, 40) || emailPrefixName);
+    const resolvedSchoolName = requestedSchoolName || existingSchoolName;
+    const resolvedSchoolKey = normalizeSchoolKey(resolvedSchoolName);
+    const resolvedGrades =
+      cleanGrades.length > 0
+        ? cleanGrades
+        : existingGrades.length > 0
+          ? existingGrades
+          : (['Grade 4'] as SchoolGrade[]);
+
+    const parentUpdate: Record<string, unknown> = {
+      role: resolvedRole,
+      pseudonym: resolvedPseudonym,
+      schoolName: resolvedSchoolName,
+      schoolKey: resolvedSchoolKey,
+      grades: resolvedGrades,
+      updatedAt: serverTimestamp(),
+    };
+    if (!existingData.createdAt || parentsNeedingCreatedAtBackfill.has(parentKey)) {
+      parentUpdate.createdAt = serverTimestamp();
+    }
+
+    try {
+      await updateDoc(ref, parentUpdate);
+      parentsNeedingCreatedAtBackfill.delete(parentKey);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+
+    const synced = await syncUnifiedUserAccount({
+      uid: parentKey,
+      name: resolvedPseudonym,
+      role: resolvedRole,
+      schoolId: resolvedSchoolKey,
+      schoolName: resolvedSchoolName,
+      grade: resolvedGrades.join(', '),
+      grades: resolvedGrades,
+      initialWalletBalanceZar: existingWallet,
+      initialAdoptedPets: existingPets,
+    });
+
+    return {
+      profile: {
+        parentKey,
+        role: resolvedRole,
+        pseudonym: resolvedPseudonym,
+        schoolName: resolvedSchoolName,
+        schoolKey: resolvedSchoolKey,
+        grades: resolvedGrades,
+        walletBalanceZar: synced.walletBalanceZar,
+      },
+      isReturning: true,
+    };
+  }
+
+  const finalPseudonym =
+    requestedPseudonym || credential.user.displayName?.trim().slice(0, 40) || emailPrefixName;
+  const finalSchoolName = requestedSchoolName || 'Community School';
+  const finalSchoolKey = normalizeSchoolKey(finalSchoolName);
+  const finalGrades: SchoolGrade[] = cleanGrades.length > 0 ? cleanGrades : ['Grade 4'];
+
+  const profile: ParentProfile = {
+    parentKey,
+    role: cleanRole,
+    pseudonym: finalPseudonym,
+    schoolName: finalSchoolName,
+    schoolKey: finalSchoolKey,
+    grades: finalGrades,
+    walletBalanceZar: 0,
+  };
+
+  try {
+    await setDoc(ref, {
+      ...profile,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    parentsNeedingCreatedAtBackfill.delete(parentKey);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+
+  await syncUnifiedUserAccount({
+    uid: parentKey,
+    name: finalPseudonym,
+    role: cleanRole,
+    schoolId: finalSchoolKey,
+    schoolName: finalSchoolName,
+    grade: finalGrades.join(', '),
+    grades: finalGrades,
     initialWalletBalanceZar: 0,
     initialAdoptedPets: [],
   });

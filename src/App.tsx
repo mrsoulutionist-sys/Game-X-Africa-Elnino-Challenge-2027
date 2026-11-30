@@ -19,6 +19,7 @@ import {
   BANNER_DISPLAY_DURATION_MS,
   BANNER_INTERVAL_MS,
   claimOrLoginAdmin,
+  claimOrLoginAdminWithEmail,
   DEFAULT_SYSTEM_CONFIG,
   recordCompetitionRun,
   restoreAdminByKey,
@@ -28,6 +29,7 @@ import {
   type AdminProfile,
   type BannerStage,
   type ChallengeBannerItem,
+  type EmailAdminAuthPayload,
   type SystemConfigState,
 } from './firebase/adminService';
 import {
@@ -36,13 +38,19 @@ import {
   loadActiveSession,
   loginOrCreateFarmer,
   loginOrCreateParent,
+  loginOrRegisterParentWithEmail,
+  loginOrRegisterStudentWithEmail,
   resizeTierArray,
   restoreFarmerByKey,
   restoreParentByKey,
   saveActiveSession,
   saveFarmerProgress,
+  sendEmailPasswordReset,
+  signOutFirebaseAuth,
   testFirestoreConnection,
   type ActiveZone,
+  type EmailParentAuthPayload,
+  type EmailStudentAuthPayload,
   type FarmerProfile,
   type ParentLoginPayload,
   type ParentProfile,
@@ -620,6 +628,44 @@ export function App() {
       ? eligibleBanners[bannerIndex % eligibleBanners.length]
       : null;
 
+  const activateStudentProfile = useCallback(
+    (profile: FarmerProfile, isReturning: boolean) => {
+      const spawnProfile: FarmerProfile =
+        profile.activeZone === 'kitchen' ? profile : { ...profile, activeZone: 'kitchen' };
+      saveActiveSession({ role: 'student', key: spawnProfile.farmerKey });
+      setParentProfile(null);
+      setAdminProfile(null);
+      profileRef.current = spawnProfile;
+      setFarmerProfile(spawnProfile);
+      setNowMs(Date.now());
+      if (profile.activeZone !== 'kitchen') {
+        void saveFarmerProgress(spawnProfile).catch((err) => {
+          console.error('Failed to persist Kitchen spawn zone:', err);
+        });
+      }
+      sceneRef.current?.applySavedProfile(
+        'kitchen',
+        spawnProfile.kitchenStep,
+        spawnProfile.rackSize,
+        spawnProfile.tiers,
+        !isReturning,
+        toResilienceState(spawnProfile),
+        spawnProfile.door3,
+        spawnProfile.builtRacks,
+        spawnProfile.solar
+      );
+      if (isReturning) {
+        workshopVoiceover.speakCustom(
+          `Welcome back, ${spawnProfile.farmerName}! You are in the Kitchen Workshop—your farm progress is restored.`
+        );
+      }
+      void syncStudentActiveGrows(profile).catch((err) => {
+        console.error('Failed to sync student active grows on login:', err);
+      });
+    },
+    []
+  );
+
   const handleStudentLogin = useCallback(
     async (farmerName: string, passcode: string, meta: StudentLoginMetadata) => {
       setLoginLoading(true);
@@ -628,45 +674,32 @@ export function App() {
       workshopVoiceover.unlockAndSpeakPending();
       try {
         const { profile, isReturning } = await loginOrCreateFarmer(farmerName, passcode, meta);
-        const spawnProfile: FarmerProfile =
-          profile.activeZone === 'kitchen' ? profile : { ...profile, activeZone: 'kitchen' };
-        saveActiveSession({ role: 'student', key: spawnProfile.farmerKey });
-        setParentProfile(null);
-        setAdminProfile(null);
-        profileRef.current = spawnProfile;
-        setFarmerProfile(spawnProfile);
-        setNowMs(Date.now());
-        if (profile.activeZone !== 'kitchen') {
-          void saveFarmerProgress(spawnProfile).catch((err) => {
-            console.error('Failed to persist Kitchen spawn zone:', err);
-          });
-        }
-        sceneRef.current?.applySavedProfile(
-          'kitchen',
-          spawnProfile.kitchenStep,
-          spawnProfile.rackSize,
-          spawnProfile.tiers,
-          !isReturning,
-          toResilienceState(spawnProfile),
-          spawnProfile.door3,
-          spawnProfile.builtRacks,
-          spawnProfile.solar
-        );
-        if (isReturning) {
-          workshopVoiceover.speakCustom(
-            `Welcome back, ${spawnProfile.farmerName}! You are in the Kitchen Workshop—your farm progress is restored.`
-          );
-        }
-        void syncStudentActiveGrows(profile).catch((err) => {
-          console.error('Failed to sync student active grows on login:', err);
-        });
+        activateStudentProfile(profile, isReturning);
       } catch (err) {
         setLoginError(formatAuthErrorMessage(err, 'Unable to load farm profile.'));
       } finally {
         setLoginLoading(false);
       }
     },
-    []
+    [activateStudentProfile]
+  );
+
+  const handleStudentEmailAuth = useCallback(
+    async (payload: EmailStudentAuthPayload) => {
+      setLoginLoading(true);
+      setLoginError(null);
+      workshopAudio.unlock();
+      workshopVoiceover.unlockAndSpeakPending();
+      try {
+        const { profile, isReturning } = await loginOrRegisterStudentWithEmail(payload);
+        activateStudentProfile(profile, isReturning);
+      } catch (err) {
+        setLoginError(formatAuthErrorMessage(err, 'Unable to sign in with email.'));
+      } finally {
+        setLoginLoading(false);
+      }
+    },
+    [activateStudentProfile]
   );
 
   const handleParentLogin = useCallback(async (payload: ParentLoginPayload) => {
@@ -681,6 +714,23 @@ export function App() {
       setParentProfile(profile);
     } catch (err) {
       setLoginError(formatAuthErrorMessage(err, 'Unable to load parent portal.'));
+    } finally {
+      setLoginLoading(false);
+    }
+  }, []);
+
+  const handleParentEmailAuth = useCallback(async (payload: EmailParentAuthPayload) => {
+    setLoginLoading(true);
+    setLoginError(null);
+    try {
+      const { profile } = await loginOrRegisterParentWithEmail(payload);
+      saveActiveSession({ role: 'parent', key: profile.parentKey });
+      profileRef.current = null;
+      setFarmerProfile(null);
+      setAdminProfile(null);
+      setParentProfile(profile);
+    } catch (err) {
+      setLoginError(formatAuthErrorMessage(err, 'Unable to sign in with email.'));
     } finally {
       setLoginLoading(false);
     }
@@ -703,8 +753,40 @@ export function App() {
     }
   }, []);
 
+  const handleAdminEmailAuth = useCallback(async (payload: EmailAdminAuthPayload) => {
+    setLoginLoading(true);
+    setLoginError(null);
+    try {
+      const profile = await claimOrLoginAdminWithEmail(payload);
+      saveActiveSession({ role: 'admin', key: profile.adminKey });
+      profileRef.current = null;
+      setFarmerProfile(null);
+      setParentProfile(null);
+      setAdminProfile(profile);
+    } catch (err) {
+      setLoginError(formatAuthErrorMessage(err, 'Unable to verify Admin access.'));
+    } finally {
+      setLoginLoading(false);
+    }
+  }, []);
+
+  const handleSendPasswordReset = useCallback(async (email: string) => {
+    setLoginLoading(true);
+    setLoginError(null);
+    try {
+      await sendEmailPasswordReset(email);
+    } catch (err) {
+      const formatted = formatAuthErrorMessage(err, 'Unable to send password reset email.');
+      setLoginError(formatted);
+      throw new Error(formatted);
+    } finally {
+      setLoginLoading(false);
+    }
+  }, []);
+
   const handleLogout = useCallback(() => {
     clearActiveSession();
+    void signOutFirebaseAuth();
     workshopVoiceover.stop();
     setRackPanelOpen(false);
     setElNinoHubOpen(false);
@@ -1954,8 +2036,12 @@ export function App() {
       {!sessionRestoring && !farmerProfile && !parentProfile && !adminProfile && (
         <FarmerLoginOverlay
           onStudentLogin={handleStudentLogin}
+          onStudentEmailAuth={handleStudentEmailAuth}
           onParentLogin={handleParentLogin}
+          onParentEmailAuth={handleParentEmailAuth}
           onAdminLogin={handleAdminLogin}
+          onAdminEmailAuth={handleAdminEmailAuth}
+          onSendPasswordReset={handleSendPasswordReset}
           loading={loginLoading}
           errorMsg={loginError}
           onClearError={() => setLoginError(null)}

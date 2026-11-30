@@ -1,4 +1,9 @@
 import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  updateProfile,
+} from 'firebase/auth';
+import {
   collection,
   doc,
   getDoc,
@@ -13,11 +18,15 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
+  auth,
+  checkEmailAccountRoleConflict,
   db,
   deriveAdminKey,
+  deriveAuthAccountKey,
   handleFirestoreError,
   logFirestoreListenerError,
   OperationType,
+  signOutFirebaseAuth,
   type FarmerProfile,
 } from './firebaseClient';
 
@@ -234,6 +243,143 @@ export async function claimOrLoginAdmin(
   return {
     adminKey,
     adminName: typeof data.adminName === 'string' ? data.adminName : adminName,
+    role: 'admin',
+    isFirstClaim: false,
+  };
+}
+
+export interface EmailAdminAuthPayload {
+  mode: 'signin' | 'register';
+  email: string;
+  password: string;
+  adminName?: string;
+}
+
+export async function claimOrLoginAdminWithEmail(
+  payload: EmailAdminAuthPayload
+): Promise<AdminProfile> {
+  const cleanEmail = payload.email.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (payload.password.length < 6) {
+    throw new Error('Admin password must be at least 6 characters.');
+  }
+
+  const cleanAdminName = (payload.adminName ?? '').trim().slice(0, 40);
+  const metaRef = doc(db, 'admin_meta', 'status');
+
+  let metaSnap;
+  try {
+    metaSnap = await getDoc(metaRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, 'admin_meta/status');
+  }
+
+  if (payload.mode === 'register') {
+    if (metaSnap.exists()) {
+      throw new Error(
+        'Primary Admin account has already been claimed. Switch to Sign In.'
+      );
+    }
+    if (!cleanAdminName) {
+      throw new Error('Please enter an Admin Name to claim the primary Admin role.');
+    }
+
+    const cred = await createUserWithEmailAndPassword(auth, cleanEmail, payload.password);
+    await updateProfile(cred.user, { displayName: cleanAdminName }).catch(() => {});
+
+    const adminKey = await deriveAuthAccountKey(cred.user.uid);
+    await checkEmailAccountRoleConflict(adminKey, 'admin');
+    const adminRef = doc(db, 'admins', adminKey);
+
+    try {
+      await runTransaction(db, async (tx) => {
+        const freshMeta = await tx.get(metaRef);
+        if (freshMeta.exists()) {
+          throw new Error('Primary admin account was already claimed.');
+        }
+        tx.set(adminRef, {
+          adminKey,
+          adminName: cleanAdminName,
+          role: 'admin',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(metaRef, {
+          docId: 'status',
+          claimed: true,
+          primaryAdminName: cleanAdminName,
+          claimedAt: serverTimestamp(),
+        });
+      });
+      return { adminKey, adminName: cleanAdminName, role: 'admin', isFirstClaim: true };
+    } catch (err) {
+      await signOutFirebaseAuth();
+      if (err instanceof Error && err.message.includes('already claimed')) {
+        throw err;
+      }
+      handleFirestoreError(err, OperationType.WRITE, 'admins/' + adminKey);
+    }
+  }
+
+  const cred = await signInWithEmailAndPassword(auth, cleanEmail, payload.password);
+  const adminKey = await deriveAuthAccountKey(cred.user.uid);
+  await checkEmailAccountRoleConflict(adminKey, 'admin');
+
+  const adminRef = doc(db, 'admins', adminKey);
+  let adminSnap;
+  try {
+    adminSnap = await getDoc(adminRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `admins/${adminKey}`);
+  }
+
+  if (!adminSnap.exists()) {
+    if (!metaSnap.exists()) {
+      const resolvedName =
+        cleanAdminName ||
+        cred.user.displayName?.trim().slice(0, 40) ||
+        cleanEmail.split('@')[0]?.slice(0, 40) ||
+        'Admin';
+      try {
+        await runTransaction(db, async (tx) => {
+          const freshMeta = await tx.get(metaRef);
+          if (freshMeta.exists()) {
+            throw new Error('Primary admin account was already claimed.');
+          }
+          tx.set(adminRef, {
+            adminKey,
+            adminName: resolvedName,
+            role: 'admin',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          tx.set(metaRef, {
+            docId: 'status',
+            claimed: true,
+            primaryAdminName: resolvedName,
+            claimedAt: serverTimestamp(),
+          });
+        });
+        return { adminKey, adminName: resolvedName, role: 'admin', isFirstClaim: true };
+      } catch (err) {
+        await signOutFirebaseAuth();
+        if (err instanceof Error && err.message.includes('already claimed')) {
+          throw err;
+        }
+        handleFirestoreError(err, OperationType.WRITE, 'admins/' + adminKey);
+      }
+    }
+
+    await signOutFirebaseAuth();
+    throw new Error('This email is not registered as the Primary Admin account.');
+  }
+
+  const data = adminSnap.data() as Record<string, unknown>;
+  return {
+    adminKey,
+    adminName: typeof data.adminName === 'string' ? data.adminName : cleanAdminName || 'Admin',
     role: 'admin',
     isFirstClaim: false,
   };
