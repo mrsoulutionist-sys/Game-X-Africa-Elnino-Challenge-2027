@@ -20,8 +20,6 @@ interface DualTouchControlsProps {
   totalSubSteps: number;
 }
 
-const MAX_STICK_RADIUS = 44;
-
 export const DualTouchControls: React.FC<DualTouchControlsProps> = ({
   onMoveInput,
   onLookDelta,
@@ -45,6 +43,7 @@ export const DualTouchControls: React.FC<DualTouchControlsProps> = ({
 
   const moveTouchIdRef = useRef<number | null>(null);
   const moveCenterRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const stickMaxRadiusRef = useRef<number>(36);
   const stickMouseActiveRef = useRef(false);
 
   const lookTouchIdRef = useRef<number | null>(null);
@@ -62,16 +61,17 @@ export const DualTouchControls: React.FC<DualTouchControlsProps> = ({
     if (!lookEl || !stickEl) return;
 
     const updateStickFromClient = (clientX: number, clientY: number) => {
+      const maxRadius = stickMaxRadiusRef.current;
       const dx = clientX - moveCenterRef.current.x;
       const dy = clientY - moveCenterRef.current.y;
       const dist = Math.hypot(dx, dy);
-      const clampedDist = Math.min(MAX_STICK_RADIUS, dist);
+      const clampedDist = Math.min(maxRadius, dist);
       const angle = Math.atan2(dy, dx);
       const kx = dist > 0.5 ? Math.cos(angle) * clampedDist : 0;
       const ky = dist > 0.5 ? Math.sin(angle) * clampedDist : 0;
 
       setKnobOffset({ x: kx, y: ky });
-      onMoveInput(kx / MAX_STICK_RADIUS, -ky / MAX_STICK_RADIUS);
+      onMoveInput(kx / maxRadius, -ky / maxRadius);
     };
 
     const resetStick = () => {
@@ -88,6 +88,7 @@ export const DualTouchControls: React.FC<DualTouchControlsProps> = ({
       const touch = e.changedTouches[0];
       if (!touch) return;
       const rect = stickEl.getBoundingClientRect();
+      stickMaxRadiusRef.current = Math.max(24, rect.width * 0.34);
       moveTouchIdRef.current = touch.identifier;
       moveCenterRef.current = {
         x: rect.left + rect.width * 0.5,
@@ -186,15 +187,16 @@ export const DualTouchControls: React.FC<DualTouchControlsProps> = ({
   useEffect(() => {
     const onWinMouseMove = (e: MouseEvent) => {
       if (stickMouseActiveRef.current) {
+        const maxRadius = stickMaxRadiusRef.current;
         const dx = e.clientX - moveCenterRef.current.x;
         const dy = e.clientY - moveCenterRef.current.y;
         const dist = Math.hypot(dx, dy);
-        const clamped = Math.min(MAX_STICK_RADIUS, dist);
+        const clamped = Math.min(maxRadius, dist);
         const ang = Math.atan2(dy, dx);
         const kx = dist > 0.5 ? Math.cos(ang) * clamped : 0;
         const ky = dist > 0.5 ? Math.sin(ang) * clamped : 0;
         setKnobOffset({ x: kx, y: ky });
-        onMoveInput(kx / MAX_STICK_RADIUS, -ky / MAX_STICK_RADIUS);
+        onMoveInput(kx / maxRadius, -ky / maxRadius);
         return;
       }
       if (mouseLookActiveRef.current) {
@@ -241,6 +243,8 @@ export const DualTouchControls: React.FC<DualTouchControlsProps> = ({
   const handleStickMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     e.stopPropagation();
     const rect = e.currentTarget.getBoundingClientRect();
+    const maxRadius = Math.max(24, rect.width * 0.34);
+    stickMaxRadiusRef.current = maxRadius;
     stickMouseActiveRef.current = true;
     moveCenterRef.current = {
       x: rect.left + rect.width * 0.5,
@@ -249,12 +253,12 @@ export const DualTouchControls: React.FC<DualTouchControlsProps> = ({
     const dx = e.clientX - moveCenterRef.current.x;
     const dy = e.clientY - moveCenterRef.current.y;
     const dist = Math.hypot(dx, dy);
-    const clamped = Math.min(MAX_STICK_RADIUS, dist);
+    const clamped = Math.min(maxRadius, dist);
     const ang = Math.atan2(dy, dx);
     const kx = dist > 0.5 ? Math.cos(ang) * clamped : 0;
     const ky = dist > 0.5 ? Math.sin(ang) * clamped : 0;
     setKnobOffset({ x: kx, y: ky });
-    onMoveInput(kx / MAX_STICK_RADIUS, -ky / MAX_STICK_RADIUS);
+    onMoveInput(kx / maxRadius, -ky / maxRadius);
   };
 
   const canActivate =
@@ -290,26 +294,26 @@ export const DualTouchControls: React.FC<DualTouchControlsProps> = ({
       />
 
       {/* Left-Side Virtual Movement Thumbstick (Clean, no static text labels) */}
-      <div className="fixed left-5 bottom-6 z-20 select-none">
+      <div className="fixed left-3 bottom-3 sm:left-5 sm:bottom-6 z-20 select-none">
         <div
           ref={stickBaseRef}
           onMouseDown={handleStickMouseDown}
           aria-label="Virtual movement thumbstick"
-          className="relative w-32 h-32 rounded-full bg-slate-950/70 border border-slate-600/70 shadow-lg flex items-center justify-center touch-none"
+          className="relative w-24 h-24 sm:w-32 sm:h-32 rounded-full bg-slate-950/70 border border-slate-600/70 shadow-lg flex items-center justify-center touch-none"
         >
-          <div className="absolute inset-x-4 h-px bg-slate-600/35 pointer-events-none" />
-          <div className="absolute inset-y-4 w-px bg-slate-600/35 pointer-events-none" />
+          <div className="absolute inset-x-3 sm:inset-x-4 h-px bg-slate-600/35 pointer-events-none" />
+          <div className="absolute inset-y-3 sm:inset-y-4 w-px bg-slate-600/35 pointer-events-none" />
           <div
             style={{
               transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)`,
             }}
-            className="w-12 h-12 rounded-full bg-slate-200/90 border-2 border-white shadow-md pointer-events-none transition-transform duration-75 ease-out"
+            className="w-9 h-9 sm:w-12 sm:h-12 rounded-full bg-slate-200/90 border-2 border-white shadow-md pointer-events-none transition-transform duration-75 ease-out"
           />
         </div>
       </div>
 
       {/* Right-Side Action Button (Clean, no static hint text below) */}
-      <div className="fixed right-5 bottom-6 z-20 select-none">
+      <div className="fixed right-3 bottom-3 sm:right-5 sm:bottom-6 z-20 select-none max-w-[56vw] sm:max-w-none">
         <button
           type="button"
           onTouchStart={(e) => {
@@ -338,7 +342,7 @@ export const DualTouchControls: React.FC<DualTouchControlsProps> = ({
           }}
           onMouseLeave={() => onActionEnd()}
           disabled={isDoorTarget || (!canActivate && !(manualAimMode && inRange))}
-          className={`relative overflow-hidden flex items-center gap-2.5 px-5 py-3.5 rounded-xl font-semibold text-sm shadow-lg transition-colors touch-none ${
+          className={`relative overflow-hidden max-w-full flex items-center gap-2 sm:gap-2.5 px-3.5 py-2.5 sm:px-5 sm:py-3.5 rounded-xl font-semibold text-xs sm:text-sm shadow-lg transition-colors touch-none ${
             isDoorTarget
               ? 'bg-emerald-950/90 text-emerald-200 border border-emerald-500/60 cursor-default'
               : isBusy
@@ -356,17 +360,17 @@ export const DualTouchControls: React.FC<DualTouchControlsProps> = ({
               className="absolute inset-y-0 left-0 bg-emerald-400/30 pointer-events-none"
             />
           )}
-          <span className="relative flex items-center gap-2">
+          <span className="relative flex items-center gap-1.5 sm:gap-2 min-w-0">
             {isDoorTarget ? (
-              <Footprints className="w-4 h-4" />
+              <Footprints className="w-4 h-4 shrink-0" />
             ) : isComplete ? (
-              <Eye className="w-4 h-4" />
+              <Eye className="w-4 h-4 shrink-0" />
             ) : manualAimMode && !reticleAligned && inRange ? (
-              <Crosshair className="w-4 h-4" />
+              <Crosshair className="w-4 h-4 shrink-0" />
             ) : (
-              <Hammer className="w-4 h-4" />
+              <Hammer className="w-4 h-4 shrink-0" />
             )}
-            <span className="tabular-nums">{buttonText}</span>
+            <span className="tabular-nums truncate">{buttonText}</span>
           </span>
         </button>
       </div>

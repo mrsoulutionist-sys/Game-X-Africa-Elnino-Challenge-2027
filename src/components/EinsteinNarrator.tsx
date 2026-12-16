@@ -1,6 +1,5 @@
 import React from 'react';
-import { AnimatePresence, motion } from 'motion/react';
-import { X } from 'lucide-react';
+import { motion } from 'motion/react';
 import type { VoiceoverState } from '../workshop/voiceover';
 
 interface EinsteinNarratorProps {
@@ -9,7 +8,7 @@ interface EinsteinNarratorProps {
   onDismiss: () => void;
 }
 
-const EinsteinSvgPortrait: React.FC<{ speaking: boolean }> = ({ speaking }) => (
+export const EinsteinSvgPortrait: React.FC<{ speaking: boolean }> = ({ speaking }) => (
   <svg viewBox="0 0 96 96" className="w-full h-full" aria-hidden="true">
     {/* Lab Coat & Collar */}
     <path d="M16 96 C18 76 32 70 48 70 C64 70 78 76 80 96 Z" fill="#f1f5f9" />
@@ -86,92 +85,7 @@ const EinsteinSvgPortrait: React.FC<{ speaking: boolean }> = ({ speaking }) => (
   </svg>
 );
 
-export const EinsteinNarrator: React.FC<EinsteinNarratorProps> = ({
-  voiceover,
-  isSolarRoom = false,
-  onDismiss,
-}) => {
-  const avatarOnly = Boolean(voiceover.hideText || isSolarRoom);
-
-  return (
-    <AnimatePresence>
-      {voiceover.active && (
-        avatarOnly ? (
-          <motion.div
-            key="einstein-avatar-only"
-            initial={{ opacity: 0, y: 28, scale: 0.8 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 20, scale: 0.85 }}
-            transition={{ type: 'spring', stiffness: 360, damping: 26 }}
-            className="fixed bottom-40 right-4 md:bottom-28 md:right-6 z-30 pointer-events-none"
-          >
-            <div className="relative rounded-2xl bg-slate-950/90 border-2 border-amber-400/75 p-1.5 shadow-2xl">
-              <motion.div
-                animate={
-                  voiceover.speaking
-                    ? { y: [0, -2.5, 0], rotate: [-1.8, 1.8, -1.8] }
-                    : { y: 0, rotate: 0 }
-                }
-                transition={{ repeat: Infinity, duration: 1.2, ease: 'easeInOut' }}
-                className="w-16 h-16 sm:w-20 sm:h-20 rounded-xl bg-slate-900 overflow-hidden flex items-end justify-center"
-              >
-                <EinsteinSvgPortrait speaking={voiceover.speaking} />
-              </motion.div>
-              <button
-                type="button"
-                onClick={onDismiss}
-                aria-label="Mute or hide Prof. E"
-                className="pointer-events-auto absolute -top-2 -right-2 w-5 h-5 rounded-full bg-slate-900 border border-slate-700 text-slate-300 hover:text-white flex items-center justify-center shadow cursor-pointer"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-          </motion.div>
-        ) : (
-          <motion.div
-            key="einstein-narrator"
-            initial={{ opacity: 0, y: 40, scale: 0.88 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 32, scale: 0.9 }}
-            transition={{ type: 'spring', stiffness: 360, damping: 26 }}
-            className="fixed bottom-24 md:bottom-5 left-1/2 -translate-x-1/2 z-30 w-[calc(100vw-2rem)] max-w-md pointer-events-none"
-          >
-            <div className="relative flex items-end gap-3 rounded-2xl bg-slate-950/92 border border-emerald-500/45 px-3.5 py-2.5 shadow-2xl">
-              {/* Animated Procedural SVG Einstein Scientist Mentor */}
-              <motion.div
-                animate={
-                  voiceover.speaking
-                    ? { y: [0, -2.5, 0], rotate: [-1.5, 1.5, -1.5] }
-                    : { y: 0, rotate: 0 }
-                }
-                transition={{ repeat: Infinity, duration: 1.3, ease: 'easeInOut' }}
-                className="shrink-0 w-14 h-14 sm:w-16 sm:h-16 rounded-xl bg-slate-900 border border-slate-700/80 overflow-hidden flex items-end justify-center"
-              >
-                <EinsteinSvgPortrait speaking={voiceover.speaking} />
-              </motion.div>
-
-              {/* Concise Spoken Dialogue Bubble */}
-              <div className="flex-1 min-w-0 pr-5">
-                <div className="text-[11px] font-mono uppercase tracking-wider text-emerald-400 font-semibold">
-                  Prof. E · Lab Guide
-                </div>
-                <p className="mt-0.5 text-xs sm:text-sm text-slate-100 leading-snug">
-                  {voiceover.text}
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={onDismiss}
-                aria-label="Dismiss guide"
-                className="pointer-events-auto absolute top-2 right-2 p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </motion.div>
-        )
-      )}
-    </AnimatePresence>
-  );
+export const EinsteinNarrator: React.FC<EinsteinNarratorProps> = () => {
+  // Floating speech bubbles removed; all Prof. E guidance is rendered inside the fixed HUD instruction banner.
+  return null;
 };

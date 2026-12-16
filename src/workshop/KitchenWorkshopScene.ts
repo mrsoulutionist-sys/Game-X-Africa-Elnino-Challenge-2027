@@ -34,11 +34,26 @@ import {
   type SolarTargetKind,
   type SolarWorkshopHandle,
 } from './solarWorkshopBuilder';
-import { BUILD_STEPS, type BuildStepId, type GradeTier, type ToolId } from './steps';
+import {
+  getBuildStepDef,
+  type BuildStepId,
+  type GradeTier,
+  type KitchenBuildOption,
+  type ToolId,
+} from './steps';
+import { buildVerticalTowerRig } from './verticalTowerRigBuilder';
+import {
+  createDefaultVerticalRacks,
+  type VerticalRackBuildSessionState,
+  type VerticalRackSlotIndex,
+  type VerticalTowerRackSlot,
+} from './verticalRacks';
+import { createDefaultGardenPods, type GardenPodSlot } from './bioLabData';
 import { workshopVoiceover } from './voiceover';
 
 export type GardenTargetKind =
   | 'rack'
+  | 'vertical_racks'
   | 'jojo'
   | 'weather'
   | 'kitchen_door'
@@ -49,6 +64,7 @@ export type CompostTargetKind = CompostAnchorTarget | null;
 
 export interface WorkshopHudState {
   activeZone: ActiveZone;
+  kitchenBuildOption: KitchenBuildOption;
   stepId: BuildStepId;
   toolId: ToolId;
   inRange: boolean;
@@ -66,11 +82,13 @@ export interface WorkshopHudState {
   solarTarget: SolarTargetKind;
   rackBuildSession: RackBuildSessionState | null;
   rackSubActionLabel: string;
+  verticalRackBuildSession: VerticalRackBuildSessionState | null;
+  verticalRackSubActionLabel: string;
 }
 
 const ROOM_BOUNDS = {
   minX: -4.2,
-  maxX: 4.2,
+  maxX: 8.55,
   minZ: -4.05,
   maxZ: 4.14,
 };
@@ -90,8 +108,14 @@ export interface SceneCallbacks {
   onHudChange: (state: WorkshopHudState) => void;
   onKitchenStepPersisted: (step: BuildStepId) => void;
   onZoneChanged: (zone: ActiveZone) => void;
-  onOpenRackManager: () => void;
+  onOpenRackManager: (initialTab?: 'pods' | 'horizontal' | 'vertical') => void;
   onConfirm3DRackBuild: (rackIndex: number, materialId: RackMaterialId, quickBuilt: boolean) => void;
+  onConfirm3DVerticalRackBuild: (
+    slotIndex: VerticalRackSlotIndex,
+    materialId: RackMaterialId,
+    quickBuilt: boolean
+  ) => void;
+  onDeployReadyVerticalTower?: (slotIndex: VerticalRackSlotIndex) => void;
   onOpenElNinoHub: () => void;
   onOpenCompostStation: (workstation?: 1 | 2 | 3) => void;
   onDoor3Update: (
@@ -117,10 +141,15 @@ export class KitchenWorkshopScene {
   private sunLight!: THREE.DirectionalLight;
   private fillLight!: THREE.DirectionalLight;
   private room!: KitchenRoomHandle;
-  private rig!: HydroponicRigHandle;
+  private horizontalRig!: HydroponicRigHandle;
+  private towerRig!: HydroponicRigHandle;
   private garden!: GardenYardHandle;
   private compost!: CompostStationHandle;
   private solar!: SolarWorkshopHandle;
+
+  private get rig(): HydroponicRigHandle {
+    return this.kitchenBuildOption === 'tower' ? this.towerRig : this.horizontalRig;
+  }
 
   private isSoftwareGl = false;
   private disposed = false;
@@ -139,6 +168,7 @@ export class KitchenWorkshopScene {
 
   // Workflow state
   private activeZone: ActiveZone = 'kitchen';
+  private kitchenBuildOption: KitchenBuildOption = 'tower';
   private stepId: BuildStepId = 'GET_SAW';
   private toolId: ToolId = 'none';
   private isBusy = false;
@@ -174,6 +204,12 @@ export class KitchenWorkshopScene {
   private rackBuildSession: RackBuildSessionState | null = null;
   private rackSubActionLabel = 'Build Rack';
 
+  // 3D Vertical Tower 3-Rack Builder state
+  private latestVerticalRacks: VerticalTowerRackSlot[] = createDefaultVerticalRacks();
+  private latestGardenPods: GardenPodSlot[] = createDefaultGardenPods();
+  private verticalRackBuildSession: VerticalRackBuildSessionState | null = null;
+  private verticalRackSubActionLabel = 'Build Vertical Rack';
+
   // Throttled HUD diff trackers
   private lastInRange = false;
   private lastAligned = false;
@@ -183,6 +219,7 @@ export class KitchenWorkshopScene {
   private lastCompostTarget: CompostTargetKind = null;
   private lastSolarTarget: SolarTargetKind = null;
   private lastRackBuildSig = '';
+  private lastVerticalBuildSig = '';
 
   // Pre-allocated math helpers
   private readonly forwardVec = new THREE.Vector3();
@@ -289,9 +326,16 @@ export class KitchenWorkshopScene {
     }
     this.scene.add(this.sunLight);
 
-    [-0.68, 0.68].forEach((px) => {
+    (
+      [
+        [-0.68, 0],
+        [0.68, 0],
+        [6.65, -0.58],
+        [6.65, 0.58],
+      ] as const
+    ).forEach(([px, pz]) => {
       const pLight = new THREE.PointLight(0xffdfb0, 2.2, 7.8, 1.45);
-      pLight.position.set(px, 2.22, 0);
+      pLight.position.set(px, 2.22, pz);
       this.scene.add(pLight);
     });
 
@@ -306,8 +350,13 @@ export class KitchenWorkshopScene {
     this.room = buildKitchenWorkshopRoom(this.mats, maxAniso, this.sponsorController);
     this.scene.add(this.room.group);
 
-    this.rig = buildHydroponicRig(this.mats, maxAniso, this.sponsorController);
-    this.scene.add(this.rig.group);
+    this.towerRig = buildVerticalTowerRig(this.mats, maxAniso, this.sponsorController);
+    this.towerRig.group.position.set(6.65, 0, 0);
+    this.towerRig.group.rotation.y = -Math.PI * 0.5;
+    this.scene.add(this.towerRig.group);
+
+    this.horizontalRig = buildHydroponicRig(this.mats, maxAniso, this.sponsorController);
+    this.scene.add(this.horizontalRig.group);
 
     this.garden = buildGardenYard(this.mats, maxAniso, this.sponsorController);
     this.garden.group.visible = false;
@@ -382,6 +431,25 @@ export class KitchenWorkshopScene {
     this.startLoop();
   };
 
+  private syncKitchenRigVisibility(): void {
+    const isKitchen = this.activeZone === 'kitchen';
+    this.towerRig.group.visible = isKitchen;
+    this.horizontalRig.group.visible = isKitchen;
+  }
+
+  private getToolForStep(step: BuildStepId): ToolId {
+    if (step === 'CUT_AND_ASSEMBLE_PVC') {
+      return this.kitchenBuildOption === 'tower' ? 'tower_base' : 'hacksaw';
+    }
+    if (step === 'DRILL_PORTS') return 'drill';
+    if (step === 'THREAD_WICKS_AND_PLANT') {
+      return this.kitchenBuildOption === 'tower' ? 'tower_pods' : 'wicks';
+    }
+    if (step === 'FILL_AT_SINK') return 'pitcher_empty';
+    if (step === 'POUR_AND_GROW') return 'pitcher_full';
+    return 'none';
+  }
+
   // Hydration from Firestore Farmer Profile
   public applySavedProfile(
     zone: ActiveZone,
@@ -392,8 +460,13 @@ export class KitchenWorkshopScene {
     resilience?: GardenResilienceState,
     door3Progress?: Door3ProgressState,
     builtRacks?: BuiltRackRecord[],
-    solar?: SolarProgressState
+    solar?: SolarProgressState,
+    kitchenBuildOption?: KitchenBuildOption,
+    verticalRacks?: VerticalTowerRackSlot[]
   ): void {
+    if (kitchenBuildOption) {
+      this.kitchenBuildOption = kitchenBuildOption;
+    }
     this.stepId = kitchenStep;
     if (resilience) {
       this.resilience = resilience;
@@ -404,26 +477,26 @@ export class KitchenWorkshopScene {
     if (solar) {
       this.solarState = { ...solar };
     }
-    this.toolId =
-      kitchenStep === 'CUT_AND_ASSEMBLE_PVC'
-        ? 'hacksaw'
-        : kitchenStep === 'DRILL_PORTS'
-          ? 'drill'
-          : kitchenStep === 'THREAD_WICKS_AND_PLANT'
-            ? 'wicks'
-            : kitchenStep === 'FILL_AT_SINK'
-              ? 'pitcher_empty'
-              : kitchenStep === 'POUR_AND_GROW'
-                ? 'pitcher_full'
-                : 'none';
+    this.toolId = this.getToolForStep(kitchenStep);
 
     this.latestRackSize = rackSize;
     this.latestTiers = tiers;
     this.latestBuiltRacks = builtRacks ?? [];
+    if (verticalRacks) {
+      this.latestVerticalRacks = verticalRacks;
+    }
     this.syncDefaultRackSession();
+    this.syncDefaultVerticalRackSession();
 
-    this.room.setActiveStepVisuals(this.stepId, false);
-    this.rig.setStepState(this.stepId, this.cutawayMode);
+    this.room.setActiveStepVisuals(this.stepId, false, this.kitchenBuildOption);
+    this.towerRig.setStepState(
+      this.kitchenBuildOption === 'tower' ? this.stepId : 'GET_SAW',
+      this.cutawayMode
+    );
+    this.horizontalRig.setStepState(
+      this.kitchenBuildOption === 'horizontal' ? this.stepId : 'GET_SAW',
+      this.cutawayMode
+    );
     this.refreshGardenVisuals();
     this.compost.setProgress(this.door3Progress);
     this.compost.setWeatherState(
@@ -438,7 +511,7 @@ export class KitchenWorkshopScene {
 
     if (announce) {
       if (zone === 'kitchen') {
-        workshopVoiceover.speakStep(this.stepId, true);
+        workshopVoiceover.speakStep(this.stepId, true, this.kitchenBuildOption);
       } else if (zone === 'garden') {
         workshopVoiceover.speakCustom(
           'Welcome back to your Outdoor Garden Yard! Inspect your vertical rack, JoJo rainwater tank, and El Niño forecast station.'
@@ -451,6 +524,57 @@ export class KitchenWorkshopScene {
         workshopVoiceover.speakSolarStep(this.solarState.step);
       }
     }
+  }
+
+  private applyKitchenOptionCamera(): void {
+    if (this.activeZone !== 'kitchen') return;
+    if (this.kitchenBuildOption === 'tower') {
+      this.camera.position.set(3.85, PLAYER_EYE_Y, 0.25);
+      this.yaw = -Math.PI * 0.48;
+      this.pitch = -0.09;
+    } else {
+      this.camera.position.set(0, PLAYER_EYE_Y, 3.08);
+      this.yaw = 0;
+      this.pitch = -0.09;
+    }
+    this.camera.rotation.y = this.yaw;
+    this.camera.rotation.x = this.pitch;
+  }
+
+  public setKitchenBuildOption(option: KitchenBuildOption, resetToStart = true): void {
+    if (this.kitchenBuildOption === option && !resetToStart) return;
+    if (this.busyTimeoutId !== null) {
+      window.clearTimeout(this.busyTimeoutId);
+      this.busyTimeoutId = null;
+    }
+    this.kitchenBuildOption = option;
+    this.isBusy = false;
+    this.isFillingSink = false;
+    this.actionHeld = false;
+    this.alignedTargetIndex = null;
+    this.subProgress = 0;
+    this.completedSubSteps = 0;
+    this.totalSubSteps = 0;
+
+    if (resetToStart) {
+      this.stepId = 'GET_SAW';
+      this.toolId = 'none';
+      this.callbacks.onKitchenStepPersisted('GET_SAW');
+    } else {
+      this.toolId = this.getToolForStep(this.stepId);
+    }
+
+    this.room.setActiveStepVisuals(this.stepId, false, this.kitchenBuildOption);
+    this.towerRig.setStepState(this.kitchenBuildOption === 'tower' ? this.stepId : 'GET_SAW', this.cutawayMode);
+    this.horizontalRig.setStepState(
+      this.kitchenBuildOption === 'horizontal' ? this.stepId : 'GET_SAW',
+      this.cutawayMode
+    );
+    this.syncKitchenRigVisibility();
+    this.applyKitchenOptionCamera();
+    this.emitState(true);
+    workshopAudio.playPickup();
+    workshopVoiceover.speakStep(this.stepId, false, this.kitchenBuildOption);
   }
 
   private applySolarStateAndWarnings(): void {
@@ -479,17 +603,22 @@ export class KitchenWorkshopScene {
     tiers: TierSaveState[],
     resilience?: GardenResilienceState,
     builtRacks?: BuiltRackRecord[],
-    solar?: SolarProgressState
+    solar?: SolarProgressState,
+    verticalRacks?: VerticalTowerRackSlot[]
   ): void {
     this.latestRackSize = rackSize;
     this.latestTiers = tiers;
     if (builtRacks !== undefined) {
       this.latestBuiltRacks = builtRacks;
     }
+    if (verticalRacks !== undefined) {
+      this.latestVerticalRacks = verticalRacks;
+    }
     if (solar) {
       this.solarState = { ...solar };
     }
     this.syncDefaultRackSession();
+    this.syncDefaultVerticalRackSession();
 
     if (resilience) {
       this.resilience = resilience;
@@ -512,6 +641,12 @@ export class KitchenWorkshopScene {
     this.emitState(true);
   }
 
+  public syncGardenPods(pods: GardenPodSlot[]): void {
+    this.latestGardenPods = [...pods];
+    this.refreshGardenVisuals();
+    this.emitState(true);
+  }
+
   private createFreshRackSession(
     rackIndex: number,
     materialId: RackMaterialId = 'reclaimed_pvc'
@@ -527,6 +662,21 @@ export class KitchenWorkshopScene {
     };
   }
 
+  private createFreshVerticalRackSession(
+    slotIndex: VerticalRackSlotIndex,
+    materialId: RackMaterialId = 'reclaimed_pvc'
+  ): VerticalRackBuildSessionState {
+    return {
+      activeSlotIndex: slotIndex,
+      step: 1,
+      materialId,
+      baseRailsDone: [false, false],
+      collarBracesDone: [false, false],
+      anchorsDone: [false, false],
+      trayDone: false,
+    };
+  }
+
   private syncDefaultRackSession(): void {
     const builtSet = new Set(this.latestBuiltRacks.map((r) => r.rackIndex));
     const firstUnbuilt = Array.from({ length: this.latestRackSize }, (_, i) => i).find(
@@ -535,6 +685,9 @@ export class KitchenWorkshopScene {
     if (firstUnbuilt === undefined) {
       this.rackBuildSession = null;
       this.garden.resetRackBuildToolProgress();
+      return;
+    }
+    if (this.verticalRackBuildSession && this.verticalRackBuildSession.step > 1) {
       return;
     }
     if (
@@ -549,6 +702,34 @@ export class KitchenWorkshopScene {
     }
   }
 
+  private syncDefaultVerticalRackSession(): void {
+    const firstUnbuilt = this.latestVerticalRacks.find((s) => !s.built);
+    if (!firstUnbuilt) {
+      this.verticalRackBuildSession = null;
+      this.garden.resetVerticalRackBuildToolProgress();
+      return;
+    }
+    if (this.rackBuildSession && this.rackBuildSession.step > 1) {
+      return;
+    }
+    if (
+      this.verticalRackBuildSession &&
+      this.verticalRackBuildSession.activeSlotIndex !== null
+    ) {
+      const activeSlot = this.latestVerticalRacks.find(
+        (s) => s.slotIndex === this.verticalRackBuildSession!.activeSlotIndex
+      );
+      if (!activeSlot || activeSlot.built) {
+        const preferredMat = this.verticalRackBuildSession.materialId ?? 'reclaimed_pvc';
+        this.verticalRackBuildSession = this.createFreshVerticalRackSession(
+          firstUnbuilt.slotIndex,
+          preferredMat
+        );
+        this.garden.resetVerticalRackBuildToolProgress();
+      }
+    }
+  }
+
   private refreshGardenVisuals(): void {
     this.garden.setGardenState(
       this.latestRackSize,
@@ -556,7 +737,10 @@ export class KitchenWorkshopScene {
       this.cutawayMode,
       this.resilience,
       this.latestBuiltRacks,
-      this.rackBuildSession
+      this.rackBuildSession,
+      this.latestVerticalRacks,
+      this.verticalRackBuildSession,
+      this.latestGardenPods
     );
   }
 
@@ -574,6 +758,9 @@ export class KitchenWorkshopScene {
       this.emitState(true);
       return;
     }
+
+    this.verticalRackBuildSession = null;
+    this.garden.resetVerticalRackBuildToolProgress();
 
     const prevMat = this.rackBuildSession?.materialId ?? 'reclaimed_pvc';
     this.rackBuildSession = this.createFreshRackSession(targetIdx, prevMat);
@@ -608,6 +795,8 @@ export class KitchenWorkshopScene {
   public begin3DRackAssemblyStep2(): void {
     if (!this.rackBuildSession || this.rackBuildSession.activeRackIndex === null) return;
     const rackIdx = this.rackBuildSession.activeRackIndex;
+    this.verticalRackBuildSession = null;
+    this.garden.resetVerticalRackBuildToolProgress();
     workshopAudio.playPickup();
     this.rackBuildSession = {
       ...this.rackBuildSession,
@@ -670,6 +859,139 @@ export class KitchenWorkshopScene {
     this.actionHeld = false;
     this.garden.resetRackBuildToolProgress();
     this.callbacks.onConfirm3DRackBuild(idx, matId, quickBuilt);
+  }
+
+  // Vertical Tower 3-Rack Build Controls
+  public start3DVerticalRackBuild(slotIndex?: VerticalRackSlotIndex, focusCamera = true): void {
+    const firstUnbuilt = this.latestVerticalRacks.find((s) => !s.built)?.slotIndex;
+    const targetIdx = typeof slotIndex === 'number' ? slotIndex : firstUnbuilt;
+
+    if (targetIdx === undefined || targetIdx < 0 || targetIdx > 2) {
+      this.verticalRackBuildSession = null;
+      this.garden.resetVerticalRackBuildToolProgress();
+      this.refreshGardenVisuals();
+      this.emitState(true);
+      return;
+    }
+
+    this.rackBuildSession = null;
+    this.garden.resetRackBuildToolProgress();
+
+    const prevMat = this.verticalRackBuildSession?.materialId ?? 'reclaimed_pvc';
+    this.verticalRackBuildSession = this.createFreshVerticalRackSession(
+      targetIdx as VerticalRackSlotIndex,
+      prevMat
+    );
+    this.garden.resetVerticalRackBuildToolProgress();
+    this.actionHeld = false;
+    this.alignedTargetIndex = null;
+    this.subProgress = 0;
+
+    if (focusCamera && this.activeZone === 'garden') {
+      const slotWorldZ = 1.03 + (targetIdx - 1) * 1.04;
+      this.camera.position.set(-1.35, PLAYER_EYE_Y, slotWorldZ);
+      this.yaw = Math.PI * 0.5;
+      this.pitch = -0.14;
+      this.camera.rotation.y = this.yaw;
+      this.camera.rotation.x = this.pitch;
+    }
+
+    this.refreshGardenVisuals();
+    this.emitState(true);
+  }
+
+  public cancel3DVerticalRackBuild(): void {
+    this.verticalRackBuildSession = null;
+    this.garden.resetVerticalRackBuildToolProgress();
+    this.syncDefaultRackSession();
+    this.refreshGardenVisuals();
+    this.emitState(true);
+  }
+
+  public set3DVerticalRackMaterial(materialId: RackMaterialId): void {
+    if (!this.verticalRackBuildSession) return;
+    workshopAudio.playPickup();
+    this.verticalRackBuildSession = {
+      ...this.verticalRackBuildSession,
+      materialId,
+    };
+    this.refreshGardenVisuals();
+    this.emitState(true);
+  }
+
+  public begin3DVerticalRackAssemblyStep2(): void {
+    if (!this.verticalRackBuildSession || this.verticalRackBuildSession.activeSlotIndex === null) {
+      return;
+    }
+    const slotIdx = this.verticalRackBuildSession.activeSlotIndex;
+    this.rackBuildSession = null;
+    this.garden.resetRackBuildToolProgress();
+    workshopAudio.playPickup();
+    this.verticalRackBuildSession = {
+      ...this.verticalRackBuildSession,
+      step: 2,
+      baseRailsDone: [false, false],
+      collarBracesDone: [false, false],
+      anchorsDone: [false, false],
+      trayDone: false,
+      quickBuilt: false,
+    };
+    this.garden.resetVerticalRackBuildToolProgress();
+    this.actionHeld = false;
+    this.alignedTargetIndex = null;
+    this.subProgress = 0;
+
+    if (this.activeZone === 'garden') {
+      const slotWorldZ = 1.03 + (slotIdx - 1) * 1.04;
+      this.camera.position.set(-1.35, PLAYER_EYE_Y, slotWorldZ);
+      this.yaw = Math.PI * 0.5;
+      this.pitch = -0.14;
+      this.camera.rotation.y = this.yaw;
+      this.camera.rotation.x = this.pitch;
+    }
+
+    this.refreshGardenVisuals();
+    this.emitState(true);
+    workshopVoiceover.speakCustom(
+      `Vertical Rack V${slotIdx + 1} Step 2: Aim your center crosshair at the 2 glowing base rail bolts and hold E or Action to fasten!`
+    );
+  }
+
+  public quickBuildActiveVerticalRack(): void {
+    if (!this.verticalRackBuildSession || this.verticalRackBuildSession.activeSlotIndex === null) {
+      return;
+    }
+    workshopAudio.playSnapComplete();
+    this.actionHeld = false;
+    this.verticalRackBuildSession = {
+      ...this.verticalRackBuildSession,
+      step: 5,
+      baseRailsDone: [true, true],
+      collarBracesDone: [true, true],
+      anchorsDone: [true, true],
+      trayDone: true,
+      quickBuilt: true,
+    };
+    this.garden.resetVerticalRackBuildToolProgress();
+    this.refreshGardenVisuals();
+    this.emitState(true);
+  }
+
+  public confirmCurrentVerticalRackPlacement(): void {
+    if (
+      !this.verticalRackBuildSession ||
+      this.verticalRackBuildSession.activeSlotIndex === null ||
+      this.verticalRackBuildSession.step !== 5
+    ) {
+      return;
+    }
+    const idx = this.verticalRackBuildSession.activeSlotIndex;
+    const matId = this.verticalRackBuildSession.materialId;
+    const quickBuilt = Boolean(this.verticalRackBuildSession.quickBuilt);
+    this.actionHeld = false;
+    this.verticalRackBuildSession = null;
+    this.garden.resetVerticalRackBuildToolProgress();
+    this.callbacks.onConfirm3DVerticalRackBuild(idx, matId, quickBuilt);
   }
 
   public syncCompostProgress(progress: Door3ProgressState): void {
@@ -795,7 +1117,7 @@ export class KitchenWorkshopScene {
     const isSolar = zone === 'solar';
 
     this.room.group.visible = isKitchen;
-    this.rig.group.visible = isKitchen;
+    this.syncKitchenRigVisibility();
     this.garden.group.visible = isGarden;
     this.compost.group.visible = isCompost;
     this.solar.group.visible = isSolar;
@@ -808,9 +1130,7 @@ export class KitchenWorkshopScene {
       this.scene.background = new THREE.Color(0x212830);
       this.scene.fog = null;
       this.applyWindowAndLightingMood();
-      this.camera.position.set(0, PLAYER_EYE_Y, 3.08);
-      this.yaw = 0;
-      this.pitch = -0.09;
+      this.applyKitchenOptionCamera();
     } else if (isSolar) {
       this.applyGardenAtmosphere();
       this.camera.position.set(0, PLAYER_EYE_Y, 2.75);
@@ -838,11 +1158,11 @@ export class KitchenWorkshopScene {
     this.toolId = 'none';
     this.isBusy = false;
     this.isFillingSink = false;
-    this.room.setActiveStepVisuals('GET_SAW', false);
+    this.room.setActiveStepVisuals('GET_SAW', false, this.kitchenBuildOption);
     this.rig.setStepState('GET_SAW', this.cutawayMode);
     this.switchZone('kitchen', true);
     this.callbacks.onKitchenStepPersisted('GET_SAW');
-    workshopVoiceover.speakStep('GET_SAW', false);
+    workshopVoiceover.speakStep('GET_SAW', false, this.kitchenBuildOption);
   }
 
   public clearCompletedPipeSilently(): void {
@@ -850,7 +1170,7 @@ export class KitchenWorkshopScene {
     this.toolId = 'none';
     this.isBusy = false;
     this.isFillingSink = false;
-    this.room.setActiveStepVisuals('GET_SAW', false);
+    this.room.setActiveStepVisuals('GET_SAW', false, this.kitchenBuildOption);
     this.rig.setStepState('GET_SAW', this.cutawayMode);
     this.emitState(true);
   }
@@ -895,6 +1215,18 @@ export class KitchenWorkshopScene {
         return;
       } else if (this.gardenTarget === 'jojo' || this.gardenTarget === 'weather') {
         this.callbacks.onOpenElNinoHub();
+      } else if (this.gardenTarget === 'vertical_racks') {
+        if (this.verticalRackBuildSession && this.verticalRackBuildSession.activeSlotIndex !== null) {
+          if (this.verticalRackBuildSession.step === 1) {
+            this.begin3DVerticalRackAssemblyStep2();
+            return;
+          }
+          if (this.verticalRackBuildSession.step === 5) {
+            this.confirmCurrentVerticalRackPlacement();
+            return;
+          }
+        }
+        this.callbacks.onOpenRackManager('pods');
       } else if (this.gardenTarget === 'rack') {
         if (this.rackBuildSession && this.rackBuildSession.activeRackIndex !== null) {
           if (this.rackBuildSession.step === 1) {
@@ -906,9 +1238,9 @@ export class KitchenWorkshopScene {
             return;
           }
         }
-        this.callbacks.onOpenRackManager();
+        this.callbacks.onOpenRackManager('horizontal');
       } else if (this.gardenTarget !== null) {
-        this.callbacks.onOpenRackManager();
+        this.callbacks.onOpenRackManager('horizontal');
       }
       return;
     }
@@ -998,7 +1330,7 @@ export class KitchenWorkshopScene {
       return;
     }
 
-    const activeZone = BUILD_STEPS[this.stepId].targetZone;
+    const activeZone = getBuildStepDef(this.stepId, this.kitchenBuildOption).targetZone;
     if (hitZone === activeZone && this.checkInRange()) {
       this.triggerCurrentAction();
     }
@@ -1028,14 +1360,14 @@ export class KitchenWorkshopScene {
       workshopVoiceover.speakSolarStep(this.solarState.step);
       return;
     }
-    workshopVoiceover.speakStep(this.stepId, false);
+    workshopVoiceover.speakStep(this.stepId, false, this.kitchenBuildOption);
   }
 
   public setCutawayMode(enabled: boolean): void {
     this.cutawayMode = enabled;
     this.rig.setStepState(this.stepId, this.cutawayMode);
     if (enabled && (this.stepId === 'COMPLETE' || this.stepId === 'POUR_AND_GROW')) {
-      workshopVoiceover.speakCutawayInsight();
+      workshopVoiceover.speakCutawayInsight(this.kitchenBuildOption);
     }
     this.emitState(true);
   }
@@ -1066,16 +1398,38 @@ export class KitchenWorkshopScene {
         return;
       } else if (this.gardenTarget === 'jojo' || this.gardenTarget === 'weather') {
         this.callbacks.onOpenElNinoHub();
+      } else if (this.gardenTarget === 'vertical_racks') {
+        if (this.verticalRackBuildSession && this.verticalRackBuildSession.activeSlotIndex !== null) {
+          if (this.verticalRackBuildSession.step === 1) {
+            this.begin3DVerticalRackAssemblyStep2();
+          } else if (this.verticalRackBuildSession.step === 5) {
+            this.confirmCurrentVerticalRackPlacement();
+          } else {
+            this.callbacks.onOpenRackManager('pods');
+          }
+        } else {
+          this.callbacks.onOpenRackManager('pods');
+        }
+      } else if (
+        this.verticalRackBuildSession &&
+        this.verticalRackBuildSession.activeSlotIndex !== null &&
+        this.verticalRackBuildSession.step >= 2
+      ) {
+        if (this.verticalRackBuildSession.step === 5) {
+          this.confirmCurrentVerticalRackPlacement();
+        } else {
+          this.callbacks.onOpenRackManager('vertical');
+        }
       } else if (this.rackBuildSession && this.rackBuildSession.activeRackIndex !== null) {
         if (this.rackBuildSession.step === 1) {
           this.begin3DRackAssemblyStep2();
         } else if (this.rackBuildSession.step === 5) {
           this.confirmCurrentRackPlacement();
         } else {
-          this.callbacks.onOpenRackManager();
+          this.callbacks.onOpenRackManager('horizontal');
         }
       } else {
-        this.callbacks.onOpenRackManager();
+        this.callbacks.onOpenRackManager('horizontal');
       }
       return;
     }
@@ -1214,7 +1568,7 @@ export class KitchenWorkshopScene {
     switch (this.stepId) {
       case 'GET_SAW': {
         workshopAudio.playPickup();
-        this.toolId = 'hacksaw';
+        this.toolId = this.getToolForStep('CUT_AND_ASSEMBLE_PVC');
         this.advanceTo('CUT_AND_ASSEMBLE_PVC');
         break;
       }
@@ -1226,7 +1580,7 @@ export class KitchenWorkshopScene {
       }
       case 'GET_WICKS': {
         workshopAudio.playPickup();
-        this.toolId = 'wicks';
+        this.toolId = this.getToolForStep('THREAD_WICKS_AND_PLANT');
         this.advanceTo('THREAD_WICKS_AND_PLANT');
         break;
       }
@@ -1244,7 +1598,7 @@ export class KitchenWorkshopScene {
       case 'FILL_AT_SINK': {
         this.isBusy = true;
         this.isFillingSink = true;
-        this.room.setActiveStepVisuals(this.stepId, true);
+        this.room.setActiveStepVisuals(this.stepId, true, this.kitchenBuildOption);
         this.emitState(true);
         workshopAudio.playSinkFill();
         this.scheduleStepCompletion(1350, () => {
@@ -1273,13 +1627,21 @@ export class KitchenWorkshopScene {
       return this.stepId === 'CUT_AND_ASSEMBLE_PVC' || this.stepId === 'DRILL_PORTS';
     }
     if (this.activeZone === 'garden') {
-      return Boolean(
+      const horzAim = Boolean(
         this.rackBuildSession &&
           this.rackBuildSession.activeRackIndex !== null &&
           (this.rackBuildSession.step === 2 ||
             this.rackBuildSession.step === 3 ||
             this.rackBuildSession.step === 4)
       );
+      const vertAim = Boolean(
+        this.verticalRackBuildSession &&
+          this.verticalRackBuildSession.activeSlotIndex !== null &&
+          (this.verticalRackBuildSession.step === 2 ||
+            this.verticalRackBuildSession.step === 3 ||
+            this.verticalRackBuildSession.step === 4)
+      );
+      return horzAim || vertAim;
     }
     if (this.activeZone === 'compost') {
       return (
@@ -1310,11 +1672,13 @@ export class KitchenWorkshopScene {
     this.completedSubSteps = 0;
     this.totalSubSteps = next === 'CUT_AND_ASSEMBLE_PVC' ? 2 : next === 'DRILL_PORTS' ? 4 : 0;
 
-    this.room.setActiveStepVisuals(this.stepId, this.isFillingSink);
+    this.room.setActiveStepVisuals(this.stepId, this.isFillingSink, this.kitchenBuildOption);
     this.rig.setStepState(this.stepId, this.cutawayMode);
     this.emitState(true);
     this.callbacks.onKitchenStepPersisted(next);
-    workshopVoiceover.speakStep(next, false);
+    if (this.stepId === next) {
+      workshopVoiceover.speakStep(next, false, this.kitchenBuildOption);
+    }
   }
 
   private checkInRange(): boolean {
@@ -1327,7 +1691,7 @@ export class KitchenWorkshopScene {
     if (this.activeZone === 'solar') {
       return this.solarTarget !== null;
     }
-    const zoneId = BUILD_STEPS[this.stepId].targetZone;
+    const zoneId = getBuildStepDef(this.stepId, this.kitchenBuildOption).targetZone;
     const anchor = this.room.targetZones[zoneId];
     const dx = this.camera.position.x - anchor.position.x;
     const dz = this.camera.position.z - anchor.position.z;
@@ -1339,41 +1703,51 @@ export class KitchenWorkshopScene {
       this.gardenTarget = null;
       return;
     }
+    const px = this.camera.position.x;
+    const pz = this.camera.position.z;
     const distRack = Math.hypot(
-      this.camera.position.x - this.garden.rackAnchor.x,
-      this.camera.position.z - this.garden.rackAnchor.z
+      px - this.garden.rackAnchor.x,
+      pz - this.garden.rackAnchor.z
     );
     const distJojo = Math.hypot(
-      this.camera.position.x - this.garden.jojoAnchor.x,
-      this.camera.position.z - this.garden.jojoAnchor.z
+      px - this.garden.jojoAnchor.x,
+      pz - this.garden.jojoAnchor.z
     );
     const distWeather = Math.hypot(
-      this.camera.position.x - this.garden.weatherAnchor.x,
-      this.camera.position.z - this.garden.weatherAnchor.z
+      px - this.garden.weatherAnchor.x,
+      pz - this.garden.weatherAnchor.z
     );
     const distDoor = Math.hypot(
-      this.camera.position.x - this.garden.kitchenDoorAnchor.x,
-      this.camera.position.z - this.garden.kitchenDoorAnchor.z
+      px - this.garden.kitchenDoorAnchor.x,
+      pz - this.garden.kitchenDoorAnchor.z
     );
     const distCompostDoor = Math.hypot(
-      this.camera.position.x - this.garden.compostDoorAnchor.x,
-      this.camera.position.z - this.garden.compostDoorAnchor.z
+      px - this.garden.compostDoorAnchor.x,
+      pz - this.garden.compostDoorAnchor.z
     );
     const distSolarDoor = Math.hypot(
-      this.camera.position.x - this.garden.solarDoorAnchor.x,
-      this.camera.position.z - this.garden.solarDoorAnchor.z
+      px - this.garden.solarDoorAnchor.x,
+      pz - this.garden.solarDoorAnchor.z
     );
+
+    // Closest-point distance from player to the Vertical Tower 3-Rack West Patio Deck
+    const vClampedX = THREE.MathUtils.clamp(px, -3.65, -2.45);
+    const vClampedZ = THREE.MathUtils.clamp(pz, -0.62, 2.68);
+    const distVerticalZone = Math.hypot(px - vClampedX, pz - vClampedZ);
+
     if (distSolarDoor <= 2.0) {
       this.gardenTarget = 'solar_door';
     } else if (distCompostDoor <= 2.1) {
       this.gardenTarget = 'compost_door';
     } else if (distDoor <= 2.1) {
       this.gardenTarget = 'kitchen_door';
-    } else if (distJojo <= 2.35) {
+    } else if (distJojo <= 1.75) {
       this.gardenTarget = 'jojo';
-    } else if (distWeather <= 2.35) {
+    } else if (distWeather <= 1.45) {
       this.gardenTarget = 'weather';
-    } else if (distRack <= 3.6) {
+    } else if (distVerticalZone <= 1.45) {
+      this.gardenTarget = 'vertical_racks';
+    } else if (distRack <= 3.1) {
       this.gardenTarget = 'rack';
     } else {
       this.gardenTarget = null;
@@ -1472,6 +1846,86 @@ export class KitchenWorkshopScene {
 
     const inRange = this.checkInRange();
     if (this.activeZone === 'garden') {
+      if (
+        this.verticalRackBuildSession &&
+        this.verticalRackBuildSession.activeSlotIndex !== null &&
+        this.verticalRackBuildSession.step >= 2 &&
+        this.verticalRackBuildSession.step <= 4
+      ) {
+        if (inRange) {
+          const vTargets = this.garden.getVerticalRackRaycastTargets(this.verticalRackBuildSession);
+          this.raycaster.setFromCamera(this.centerNdc, this.camera);
+          this.raycaster.far = 4.6;
+          const vHits = this.raycaster.intersectObjects(vTargets, false);
+          this.alignedTargetIndex =
+            vHits.length > 0 ? (vHits[0].object.userData.targetIndex as number) : null;
+          this.raycaster.far = Infinity;
+        } else {
+          this.alignedTargetIndex = null;
+        }
+
+        const prevAnchorsDone = this.verticalRackBuildSession.anchorsDone.every(Boolean);
+        const vRes = this.garden.stepVerticalRackManualTool(
+          this.verticalRackBuildSession,
+          dt,
+          this.worldTime,
+          this.alignedTargetIndex,
+          inRange && this.actionHeld
+        );
+        this.subProgress = vRes.subProgress;
+        this.completedSubSteps = vRes.completedCount;
+        this.totalSubSteps = vRes.totalCount;
+        this.verticalRackSubActionLabel = vRes.subActionLabel;
+
+        if (vRes.justCompletedSubTarget && this.verticalRackBuildSession) {
+          const nowAnchorsDone = this.verticalRackBuildSession.anchorsDone.every(Boolean);
+          this.verticalRackBuildSession = {
+            ...this.verticalRackBuildSession,
+            baseRailsDone: [...this.verticalRackBuildSession.baseRailsDone] as [boolean, boolean],
+            collarBracesDone: [
+              ...this.verticalRackBuildSession.collarBracesDone,
+            ] as [boolean, boolean],
+            anchorsDone: [...this.verticalRackBuildSession.anchorsDone] as [boolean, boolean],
+          };
+          if (!prevAnchorsDone && nowAnchorsDone && this.verticalRackBuildSession.step === 4) {
+            workshopVoiceover.speakCustom(
+              'Base anchors drilled! Now aim at the center sump tray mark and hold to fit the drip liner.'
+            );
+          }
+          this.refreshGardenVisuals();
+          this.emitState(true);
+        }
+
+        if (vRes.stepDone && this.verticalRackBuildSession) {
+          this.actionHeld = false;
+          this.alignedTargetIndex = null;
+          this.subProgress = 0;
+          const prevStep = this.verticalRackBuildSession.step;
+          const nextStep: 3 | 4 | 5 = prevStep === 2 ? 3 : prevStep === 3 ? 4 : 5;
+          this.verticalRackBuildSession = {
+            ...this.verticalRackBuildSession,
+            step: nextStep,
+          };
+          this.refreshGardenVisuals();
+          this.emitState(true);
+
+          if (nextStep === 3) {
+            workshopVoiceover.speakCustom(
+              'Base rails bolted! Now aim at the 2 upper collar brace marks and hold to lock the upright spine.'
+            );
+          } else if (nextStep === 4) {
+            workshopVoiceover.speakCustom(
+              'Collar stabilizer locked! Aim your cordless drill at the 2 base anchor holes and hold to drill.'
+            );
+          } else {
+            workshopVoiceover.speakCustom(
+              `Vertical Rack V${(this.verticalRackBuildSession.activeSlotIndex ?? 0) + 1} assembled! Press E or click Confirm & Place Rack to save it in your allocated space.`
+            );
+          }
+        }
+        return;
+      }
+
       if (inRange && this.rackBuildSession) {
         const targets = this.garden.getRackRaycastTargets(this.rackBuildSession);
         this.raycaster.setFromCamera(this.centerNdc, this.camera);
@@ -1670,6 +2124,9 @@ export class KitchenWorkshopScene {
     const rackSessionSig = this.rackBuildSession
       ? `${this.rackBuildSession.activeRackIndex}:${this.rackBuildSession.step}:${this.rackBuildSession.materialId}:${this.rackBuildSession.uprightsDone.join('')}:${this.rackBuildSession.slatsDone.join('')}:${this.rackBuildSession.drainsDone.join('')}:${this.rackBuildSession.linerDone}:${this.rackSubActionLabel}`
       : 'none';
+    const verticalBuildSig = this.verticalRackBuildSession
+      ? `${this.verticalRackBuildSession.activeSlotIndex}:${this.verticalRackBuildSession.step}:${this.verticalRackBuildSession.materialId}:${this.verticalRackBuildSession.baseRailsDone.join('')}:${this.verticalRackBuildSession.collarBracesDone.join('')}:${this.verticalRackBuildSession.anchorsDone.join('')}:${this.verticalRackBuildSession.trayDone}:${this.verticalRackSubActionLabel}`
+      : 'none';
 
     if (
       !force &&
@@ -1680,6 +2137,7 @@ export class KitchenWorkshopScene {
       this.compostTarget === this.lastCompostTarget &&
       this.solarTarget === this.lastSolarTarget &&
       rackSessionSig === this.lastRackBuildSig &&
+      verticalBuildSig === this.lastVerticalBuildSig &&
       !progressChanged
     ) {
       return;
@@ -1693,13 +2151,14 @@ export class KitchenWorkshopScene {
     this.lastCompostTarget = this.compostTarget;
     this.lastSolarTarget = this.solarTarget;
     this.lastRackBuildSig = rackSessionSig;
+    this.lastVerticalBuildSig = verticalBuildSig;
 
-    const stepDef = BUILD_STEPS[this.stepId];
+    const stepDef = getBuildStepDef(this.stepId, this.kitchenBuildOption);
     const cutawayAvailable =
       this.activeZone === 'garden' ||
       (this.activeZone === 'kitchen' && this.stepId !== 'GET_SAW' && this.stepId !== 'CUT_AND_ASSEMBLE_PVC');
 
-    let gardenRackLabel = 'Manage Rack & Crops';
+    let gardenRackLabel = 'Manage Pipe Rack & Crops';
     if (this.rackBuildSession && this.rackBuildSession.activeRackIndex !== null) {
       const rNum = this.rackBuildSession.activeRackIndex + 1;
       if (this.rackBuildSession.step === 1) {
@@ -1708,6 +2167,22 @@ export class KitchenWorkshopScene {
         gardenRackLabel = `Confirm & Place Rack ${rNum}`;
       } else {
         gardenRackLabel = this.rackSubActionLabel;
+      }
+    }
+
+    const occupiedPodsCount = this.latestGardenPods.filter((p) => p.structureType !== null).length;
+    let verticalSpaceLabel = `Garden Pods (${occupiedPodsCount}/3)`;
+    if (
+      this.verticalRackBuildSession &&
+      this.verticalRackBuildSession.activeSlotIndex !== null
+    ) {
+      const vNum = this.verticalRackBuildSession.activeSlotIndex + 1;
+      if (this.verticalRackBuildSession.step === 1) {
+        verticalSpaceLabel = `Start 3D Build (Rack V${vNum})`;
+      } else if (this.verticalRackBuildSession.step === 5) {
+        verticalSpaceLabel = `Confirm & Place Rack V${vNum}`;
+      } else {
+        verticalSpaceLabel = this.verticalRackSubActionLabel;
       }
     }
 
@@ -1723,7 +2198,9 @@ export class KitchenWorkshopScene {
                 ? 'JoJo Rain Tank'
                 : this.gardenTarget === 'weather'
                   ? 'El Niño Forecast'
-                  : gardenRackLabel
+                  : this.gardenTarget === 'vertical_racks'
+                    ? verticalSpaceLabel
+                    : gardenRackLabel
         : this.activeZone === 'compost'
           ? this.getCompostActionLabel()
           : this.activeZone === 'solar'
@@ -1739,8 +2216,20 @@ export class KitchenWorkshopScene {
         }
       : null;
 
+    const clonedVerticalSession: VerticalRackBuildSessionState | null = this.verticalRackBuildSession
+      ? {
+          ...this.verticalRackBuildSession,
+          baseRailsDone: [...this.verticalRackBuildSession.baseRailsDone] as [boolean, boolean],
+          collarBracesDone: [
+            ...this.verticalRackBuildSession.collarBracesDone,
+          ] as [boolean, boolean],
+          anchorsDone: [...this.verticalRackBuildSession.anchorsDone] as [boolean, boolean],
+        }
+      : null;
+
     this.callbacks.onHudChange({
       activeZone: this.activeZone,
+      kitchenBuildOption: this.kitchenBuildOption,
       stepId: this.stepId,
       toolId: this.toolId,
       inRange,
@@ -1758,6 +2247,8 @@ export class KitchenWorkshopScene {
       solarTarget: this.solarTarget,
       rackBuildSession: clonedRackSession,
       rackSubActionLabel: this.rackSubActionLabel,
+      verticalRackBuildSession: clonedVerticalSession,
+      verticalRackSubActionLabel: this.verticalRackSubActionLabel,
     });
   }
 
@@ -2043,7 +2534,8 @@ export class KitchenWorkshopScene {
 
     this.sponsorController.dispose();
     this.room.dispose();
-    this.rig.dispose();
+    this.towerRig.dispose();
+    this.horizontalRig.dispose();
     this.garden.dispose();
     this.compost.dispose();
     this.solar.dispose();

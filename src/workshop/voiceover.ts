@@ -1,4 +1,4 @@
-import type { BuildStepId, GradeTier } from './steps';
+import type { BuildStepId, GradeTier, KitchenBuildOption } from './steps';
 
 export interface VoiceoverState {
   active: boolean;
@@ -22,6 +22,15 @@ const INTRO_NARRATION: Record<GradeTier, string> = {
     'Welcome to The El Niño Challenge by Game X Africa. To safeguard food security when outdoor crops fail, fabricate passive capillary PVC tiers. Pick up the hacksaw on the West counter.',
 };
 
+const TOWER_INTRO_NARRATION: Record<GradeTier, string> = {
+  '4-6':
+    'Aha! Welcome to The El Niño Challenge! Walk straight through the open East archway into the Vertical Tower Bay to collect the round water base—or toggle Option 2 Flat PVC Pipe anytime!',
+  '7-9':
+    'Greetings, young engineer! Step into the open East Vertical Bay in this kitchen to build Option 1—our Vertical Tower—starting with the Circular Reservoir Base on the Bay North counter.',
+  '10-12':
+    'Welcome to The El Niño Challenge by Game X Africa. Enter the open East Vertical Fabrication Bay to collect the Circular Reservoir Base, or toggle Option 2 Flat PVC Pipe on the central island.',
+};
+
 const STEP_NARRATION: Record<BuildStepId, string> = {
   GET_SAW: INTRO_NARRATION['7-9'],
   CUT_AND_ASSEMBLE_PVC:
@@ -31,7 +40,7 @@ const STEP_NARRATION: Record<BuildStepId, string> = {
   DRILL_PORTS:
     'Line up your reticle with each of the four marks along the top of the PVC pipe and hold to bore every planting port yourself.',
   GET_WICKS:
-    'Splendid precision! Grab the braided cotton capillary wicks and porous soil caddy from the East counter.',
+    'Splendid precision! Grab the braided cotton capillary wicks and porous soil caddy from the South-East counter.',
   THREAD_WICKS_AND_PLANT:
     'Notice why we keep the net-cup above the bottom of the pipe! That air gap lets roots breathe oxygen so they never rot, while the cotton wick reaches down to pull water upward by capillary action.',
   FILL_AT_SINK:
@@ -42,8 +51,31 @@ const STEP_NARRATION: Record<BuildStepId, string> = {
     'Pipe ready! Turn around and walk out the Garden Exit Door behind you to mount this PVC tier on your vertical rack and plant El Niño-resilient seeds!',
 };
 
+const TOWER_STEP_NARRATION: Record<BuildStepId, string> = {
+  GET_SAW: TOWER_INTRO_NARRATION['7-9'],
+  CUT_AND_ASSEMBLE_PVC:
+    'Place the circular Reservoir Base onto the Vertical Bay pedestal! Aim your reticle at both glowing base clamps and hold to lock the upright PVC tower straight into the base lid.',
+  GET_DRILL:
+    'Tower locked onto the base! Walk to the Bay North-East counter and grab the cordless drill with the circular hole-saw bit.',
+  DRILL_PORTS:
+    'Aim your drill reticle at the circular hole marks on both the left and right sides of the upright tower and hold to drill staggered side ports.',
+  GET_WICKS:
+    'Clean circular side holes! Walk to the Bay South counter to collect your small angled containers, porous sponges, and seeds.',
+  THREAD_WICKS_AND_PLANT:
+    'Slot each small container into the circular side holes at an angle! Every angled cup holds a damp-ready sponge plug and seeds so nothing spills out.',
+  FILL_AT_SINK:
+    'Walk back into the main kitchen sink! Turn on the gooseneck tap to fill your pitcher with fresh water for the tower reservoir.',
+  POUR_AND_GROW:
+    'Return to the Vertical Bay pedestal and pour water into the tower distributor cap! Water trickles down inside past every angled sponge and collects safely in the circular reservoir base.',
+  COMPLETE:
+    'Vertical Tower ready and sprouting! Walk out South Door 2 into the Garden Yard to place it onto one of your 3 allocated vertical bays!',
+};
+
 const CUTAWAY_NARRATION =
   'Look closely inside! Below is the shaded water reservoir. Above it sits an oxygen air gap so roots stay healthy. And those cotton wicks use adhesion and cohesion to pull water upward automatically—pure physics!';
+
+const CUTAWAY_TOWER_NARRATION =
+  'Look closely inside the Vertical Tower! Below is the circular reservoir base and submersible riser. Water trickles down inside the column to soak each angled sponge and seed without wasting a drop!';
 
 export function getSolarStepVocalGuide(step: 1 | 2 | 3 | 4 | 5, gradeTier: GradeTier): string {
   if (step === 1) {
@@ -75,6 +107,7 @@ class WorkshopVoiceover {
   private listeners = new Set<VoiceoverListener>();
   private gradeTier: GradeTier = '7-9';
   private pendingIntro = false;
+  private pendingIntroOption: KitchenBuildOption = 'tower';
 
   public isMuted(): boolean {
     return this.muted;
@@ -106,7 +139,8 @@ class WorkshopVoiceover {
       this.unlocked = true;
       if (this.pendingIntro) {
         this.pendingIntro = false;
-        this.speak(INTRO_NARRATION[this.gradeTier]);
+        const map = this.pendingIntroOption === 'tower' ? TOWER_INTRO_NARRATION : INTRO_NARRATION;
+        this.speak(map[this.gradeTier]);
       }
     }
   }
@@ -138,22 +172,29 @@ class WorkshopVoiceover {
     this.emit({ active: false, speaking: false, text: '', hideText: false });
   }
 
-  public speakStep(stepId: BuildStepId, isResetOrInit = false): void {
+  public speakStep(
+    stepId: BuildStepId,
+    isResetOrInit = false,
+    buildOption: KitchenBuildOption = 'tower'
+  ): void {
     if (stepId === 'GET_SAW') {
-      const text = INTRO_NARRATION[this.gradeTier];
+      const introMap = buildOption === 'tower' ? TOWER_INTRO_NARRATION : INTRO_NARRATION;
+      const text = introMap[this.gradeTier];
       if (!this.unlocked && isResetOrInit) {
         this.pendingIntro = true;
+        this.pendingIntroOption = buildOption;
         this.showPopupOnly(text, 6200);
         return;
       }
       this.speak(text);
       return;
     }
-    this.speak(STEP_NARRATION[stepId]);
+    const narrationMap = buildOption === 'tower' ? TOWER_STEP_NARRATION : STEP_NARRATION;
+    this.speak(narrationMap[stepId]);
   }
 
-  public speakCutawayInsight(): void {
-    this.speak(CUTAWAY_NARRATION);
+  public speakCutawayInsight(buildOption: KitchenBuildOption = 'tower'): void {
+    this.speak(buildOption === 'tower' ? CUTAWAY_TOWER_NARRATION : CUTAWAY_NARRATION);
   }
 
   public speakSolarStep(step: 1 | 2 | 3 | 4 | 5): void {

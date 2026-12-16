@@ -1,0 +1,563 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Beaker,
+  CheckCircle2,
+  Clock,
+  FlaskConical,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { EinsteinSvgPortrait } from './EinsteinNarrator';
+import {
+  BIO_INGREDIENTS,
+  BIO_RECIPES,
+  STRUCTURE_LABELS,
+  getIngredientById,
+  type BioAlertType,
+  type BioIngredientId,
+  type CraftedRemedyItem,
+  type CrisisWindowStatus,
+  type GardenPodSlot,
+} from '../workshop/bioLabData';
+import { getCropById } from '../workshop/crops';
+
+interface BioLabModalProps {
+  open: boolean;
+  pods: GardenPodSlot[];
+  craftedRemedy: CraftedRemedyItem | null;
+  crisisStatus: CrisisWindowStatus;
+  hudGuidanceText: string;
+  profESpeaking: boolean;
+  onClose: () => void;
+  onHudGuidance: (text: string) => void;
+  onTriggerTestAlert: () => void;
+  onCraftRemedy: (
+    alertType: BioAlertType,
+    ingredients: BioIngredientId[],
+    targetPodIndex: 0 | 1 | 2
+  ) => void;
+  onDiscardRemedy: () => void;
+  onGoToGardenPod: (podIndex: 0 | 1 | 2) => void;
+}
+
+const SHELVES: Array<{
+  id: 'botanical' | 'liquid' | 'shield';
+  title: string;
+}> = [
+  { id: 'botanical', title: 'Rack 1 · Botanical Actives' },
+  { id: 'liquid', title: 'Rack 2 · Carriers & Wetting Agents' },
+  { id: 'shield', title: 'Rack 3 · Compost & Moisture Shields' },
+];
+
+export const BioLabModal: React.FC<BioLabModalProps> = ({
+  open,
+  pods,
+  craftedRemedy,
+  crisisStatus,
+  hudGuidanceText,
+  profESpeaking,
+  onClose,
+  onHudGuidance,
+  onTriggerTestAlert,
+  onCraftRemedy,
+  onDiscardRemedy,
+  onGoToGardenPod,
+}) => {
+  const occupiedPods = useMemo(
+    () => pods.filter((p) => p.structureType !== null),
+    [pods]
+  );
+  const alertedPods = useMemo(
+    () => occupiedPods.filter((p) => p.activeAlert !== null),
+    [occupiedPods]
+  );
+
+  const [selectedPodIndex, setSelectedPodIndex] = useState<0 | 1 | 2>(0);
+  const [selectedRecipeType, setSelectedRecipeType] = useState<BioAlertType>('pest_chewing');
+  const [trayIngredients, setTrayIngredients] = useState<BioIngredientId[]>([]);
+
+  useEffect(() => {
+    if (!open) return;
+    const primaryAlertPod = alertedPods[0] ?? occupiedPods[0] ?? pods[0];
+    if (primaryAlertPod) {
+      setSelectedPodIndex(primaryAlertPod.podIndex);
+      if (primaryAlertPod.activeAlert) {
+        setSelectedRecipeType(primaryAlertPod.activeAlert.alertType);
+      }
+    }
+    setTrayIngredients([]);
+  }, [open, alertedPods.length, occupiedPods.length]);
+
+  useEffect(() => {
+    if (!open) return;
+    const currentPod = pods.find((p) => p.podIndex === selectedPodIndex);
+    if (currentPod?.activeAlert) {
+      setSelectedRecipeType(currentPod.activeAlert.alertType);
+    }
+  }, [open, selectedPodIndex, pods]);
+
+  if (!open) return null;
+
+  const targetPod = pods.find((p) => p.podIndex === selectedPodIndex) ?? pods[0];
+  const activeAlertOnTarget = targetPod?.activeAlert ?? null;
+  const activeAlertAnywhere = alertedPods[0] ?? null;
+
+  // Determine which recipe should show guided glowing orbs when an alert is active
+  const guidedRecipe: typeof BIO_RECIPES[BioAlertType] | null = activeAlertOnTarget
+    ? BIO_RECIPES[activeAlertOnTarget.alertType]
+    : activeAlertAnywhere?.activeAlert
+      ? BIO_RECIPES[activeAlertAnywhere.activeAlert.alertType]
+      : null;
+
+  const activeRecipe = guidedRecipe ?? BIO_RECIPES[selectedRecipeType];
+  const traySet = new Set(trayIngredients);
+  const requiredSet = new Set(activeRecipe.ingredients);
+  const hasAllRequired = activeRecipe.ingredients.every((id) => traySet.has(id));
+  const hasExtraIngredients = trayIngredients.some((id) => !requiredSet.has(id));
+  const canCraft = Boolean(
+    targetPod &&
+      targetPod.structureType &&
+      hasAllRequired &&
+      !hasExtraIngredients
+  );
+
+  const targetCrop = getCropById(targetPod?.cropId ?? null);
+  const targetStructLabel =
+    targetPod?.structureType ? STRUCTURE_LABELS[targetPod.structureType] : 'Unassigned Pod';
+
+  const handleToggleIngredient = (id: BioIngredientId) => {
+    const ingDef = getIngredientById(id);
+    const exists = traySet.has(id);
+    const next = exists
+      ? trayIngredients.filter((item) => item !== id)
+      : [...trayIngredients, id];
+    setTrayIngredients(next);
+
+    if (!exists) {
+      const recipeNote = activeRecipe.ingredientGuidance[id];
+      const msg = recipeNote
+        ? `${ingDef.name} added: ${recipeNote}`
+        : `${ingDef.name} added to mixing bench (${ingDef.shortDesc})`;
+      onHudGuidance(msg);
+    }
+  };
+
+  const handleSelectRecipeCard = (alertType: BioAlertType) => {
+    setSelectedRecipeType(alertType);
+    onHudGuidance(BIO_RECIPES[alertType].hudSummary);
+  };
+
+  return (
+    <div className="fixed inset-0 z-40 bg-slate-950/88 flex flex-col p-2.5 sm:p-4 overflow-hidden">
+      <div className="w-full max-w-5xl mx-auto flex-1 min-h-0 flex flex-col rounded-2xl bg-slate-950 border border-emerald-500/45 shadow-2xl overflow-hidden">
+        {/* Top Modal Header */}
+        <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-900/75">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center text-emerald-400 shrink-0">
+              <FlaskConical className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[10px] font-mono uppercase tracking-wider text-emerald-400 font-bold">
+                Door 5 · Bio Lab &amp; Natural Remedies
+              </div>
+              <h2 className="text-sm sm:text-base font-bold text-white truncate">
+                DIY Organic Plant Care &amp; Crisis Crafting Bench
+              </h2>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold border ${
+                crisisStatus.isActiveWindow
+                  ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                  : 'bg-slate-900 text-slate-300 border-slate-700'
+              }`}
+            >
+              <Clock className="w-3 h-3 shrink-0" />
+              <span>{crisisStatus.badgeText}</span>
+            </span>
+
+            <button
+              type="button"
+              onClick={onTriggerTestAlert}
+              className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-amber-300 border border-amber-500/40 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+              title="Trigger a sample Garden Pod alert for facilitator testing"
+            >
+              Test Alert
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Bio Lab"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Fixed Non-Overlapping Prof. E HUD Instruction Strip */}
+        <div className="px-4 py-2.5 border-b border-emerald-500/25 bg-slate-900/95 flex items-center gap-3">
+          <div className="shrink-0 w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-slate-950 border border-emerald-500/45 overflow-hidden flex items-end justify-center">
+            <EinsteinSvgPortrait speaking={profESpeaking} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-[10px] font-mono uppercase tracking-wider text-emerald-400 font-bold">
+              Prof. E · Bio Lab Guidance
+            </div>
+            <p className="text-xs sm:text-sm text-slate-100 leading-snug">
+              {guidedRecipe
+                ? hudGuidanceText || guidedRecipe.hudSummary
+                : hudGuidanceText ||
+                  'Select a recipe or follow glowing orbs during an active 15:00–19:00 alert to brew organic plant protection.'}
+            </p>
+          </div>
+        </div>
+
+        {/* Main Scrollable Bio Lab Workspace */}
+        <div className="flex-1 overflow-y-auto p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {/* Left 7 Cols: Organized Ingredient Racks (with Glowing Orb Guidance) */}
+          <div className="lg:col-span-7 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-mono uppercase tracking-wider text-slate-300 font-bold">
+                Ingredient Shelves (9 Organic Supplies)
+              </div>
+              {guidedRecipe ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/50 text-[11px] font-semibold text-emerald-300">
+                  <Sparkles className="w-3 h-3" />
+                  <span>Glowing orbs mark needed items for {guidedRecipe.alertTitle}</span>
+                </span>
+              ) : (
+                <span className="text-[11px] text-slate-400">
+                  Click any ingredient to stage it on your mixing bench
+                </span>
+              )}
+            </div>
+
+            <div className="space-y-3">
+              {SHELVES.map((shelf) => {
+                const shelfItems = BIO_INGREDIENTS.filter((i) => i.shelf === shelf.id);
+                return (
+                  <div
+                    key={shelf.id}
+                    className="rounded-xl bg-slate-900/75 border border-slate-800 p-3 space-y-2"
+                  >
+                    <div className="text-[11px] font-mono uppercase tracking-wider text-amber-300 font-semibold">
+                      {shelf.title}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {shelfItems.map((ing) => {
+                        const inTray = traySet.has(ing.id);
+                        const isRequiredForGuided = Boolean(
+                          guidedRecipe && guidedRecipe.ingredients.includes(ing.id)
+                        );
+                        const showOrb = isRequiredForGuided && !inTray;
+
+                        return (
+                          <button
+                            key={ing.id}
+                            type="button"
+                            onClick={() => handleToggleIngredient(ing.id)}
+                            className={`relative text-left rounded-xl border p-2.5 transition-all cursor-pointer ${
+                              inTray
+                                ? 'bg-emerald-950/65 border-emerald-400 text-white'
+                                : showOrb
+                                  ? 'bg-slate-950 border-emerald-400/80 text-white'
+                                  : 'bg-slate-950/90 border-slate-800 hover:border-slate-600 text-slate-200'
+                            }`}
+                          >
+                            {/* Guided Pulsing Glowing Orb Indicator */}
+                            {showOrb && (
+                              <span
+                                aria-label="Required ingredient orb"
+                                className="animate-bio-orb absolute -top-2 -right-2 w-5 h-5 rounded-full bg-emerald-400 border-2 border-white flex items-center justify-center z-10"
+                              >
+                                <span className="w-1.5 h-1.5 rounded-full bg-slate-950" />
+                              </span>
+                            )}
+
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className="w-3 h-3 rounded-full shrink-0 border border-white/30"
+                                  style={{ backgroundColor: ing.swatchHex }}
+                                />
+                                <span className="text-xs font-bold truncate">{ing.name}</span>
+                              </div>
+                              {inTray && (
+                                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                              )}
+                            </div>
+                            <p className="mt-1 text-[11px] text-slate-400 leading-snug">
+                              {ing.shortDesc}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Right 5 Cols: Target Pod + Mixing Bench + Crafted Glowing Slot */}
+          <div className="lg:col-span-5 space-y-3">
+            {/* Target Pod Selector */}
+            <div className="rounded-xl bg-slate-900/85 border border-slate-800 p-3 space-y-2">
+              <div className="text-[11px] font-mono uppercase tracking-wider text-sky-300 font-bold">
+                1 · Target Garden Pod (1–3)
+              </div>
+              {occupiedPods.length === 0 ? (
+                <div className="rounded-lg bg-slate-950 border border-slate-800 p-2.5 text-xs text-slate-400">
+                  Complete a Vertical Upright or Horizontal Aeroponic build in Door 1 Kitchen first to populate a Garden Pod.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-1.5">
+                  {pods.map((pod) => {
+                    if (!pod.structureType) {
+                      return (
+                        <div
+                          key={pod.podIndex}
+                          className="rounded-lg bg-slate-950/50 border border-slate-800/70 px-2.5 py-1.5 text-[11px] text-slate-500 flex items-center justify-between"
+                        >
+                          <span>Pod {pod.podIndex + 1} · Open Slot</span>
+                          <span>Empty</span>
+                        </div>
+                      );
+                    }
+                    const crop = getCropById(pod.cropId);
+                    const selected = selectedPodIndex === pod.podIndex;
+                    return (
+                      <button
+                        key={pod.podIndex}
+                        type="button"
+                        onClick={() => setSelectedPodIndex(pod.podIndex)}
+                        className={`rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                          selected
+                            ? 'bg-sky-950/60 border-sky-400 text-white'
+                            : 'bg-slate-950 border-slate-800 hover:border-slate-600 text-slate-200'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold flex items-center gap-1.5">
+                            <span>Pod {pod.podIndex + 1}</span>
+                            <span className="text-emerald-300 font-mono text-[10px]">
+                              {STRUCTURE_LABELS[pod.structureType]}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-400 truncate">
+                            {crop ? crop.name : 'Structure ready (unplanted)'} · Health {pod.healthPct}%
+                          </div>
+                        </div>
+                        {pod.activeAlert ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[10px] font-bold shrink-0">
+                            <AlertTriangle className="w-3 h-3" />
+                            <span>{pod.activeAlert.title}</span>
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-mono text-emerald-400 shrink-0">
+                            Healthy
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Recipe Selector + Mixing Bench */}
+            <div className="rounded-xl bg-slate-900/85 border border-slate-800 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] font-mono uppercase tracking-wider text-emerald-300 font-bold">
+                  2 · Bio Lab Mixing Bench
+                </div>
+                {trayIngredients.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setTrayIngredients([])}
+                    className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Clear Mix</span>
+                  </button>
+                )}
+              </div>
+
+              {/* 4 Remedy Formula Tabs */}
+              <div className="grid grid-cols-2 gap-1.5">
+                {(Object.keys(BIO_RECIPES) as BioAlertType[]).map((type) => {
+                  const r = BIO_RECIPES[type];
+                  const isActive = activeRecipe.alertType === type;
+                  const isAlertMatch = activeAlertOnTarget?.alertType === type;
+                  return (
+                    <button
+                      key={type}
+                      type="button"
+                      onClick={() => handleSelectRecipeCard(type)}
+                      className={`rounded-lg border px-2 py-1.5 text-left text-[11px] transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-emerald-600/25 border-emerald-400 text-white font-bold'
+                          : 'bg-slate-950 border-slate-800 hover:border-slate-600 text-slate-300'
+                      }`}
+                    >
+                      <div className="truncate">{r.remedyName}</div>
+                      <div className="text-[10px] text-slate-400 truncate">
+                        {isAlertMatch ? '★ Matches Active Alert' : r.alertTitle}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Required Checklist */}
+              <div className="rounded-lg bg-slate-950 border border-slate-800 p-2.5 space-y-1.5">
+                <div className="text-[11px] font-semibold text-white flex items-center justify-between">
+                  <span>{activeRecipe.remedyName}</span>
+                  <span className="text-[10px] font-mono text-emerald-400">
+                    {activeRecipe.ingredients.filter((id) => traySet.has(id)).length}/
+                    {activeRecipe.ingredients.length} Ready
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeRecipe.ingredients.map((id) => {
+                    const ing = getIngredientById(id);
+                    const done = traySet.has(id);
+                    return (
+                      <span
+                        key={id}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-mono border ${
+                          done
+                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                            : 'bg-slate-900 border-slate-700 text-slate-400'
+                        }`}
+                      >
+                        {done ? '✓ ' : '+ '}
+                        {ing.name}
+                      </span>
+                    );
+                  })}
+                </div>
+                {hasExtraIngredients && (
+                  <p className="text-[11px] text-amber-300">
+                    Remove extra ingredients that do not belong in {activeRecipe.remedyName}.
+                  </p>
+                )}
+              </div>
+
+              <button
+                type="button"
+                disabled={!canCraft}
+                onClick={() =>
+                  onCraftRemedy(activeRecipe.alertType, trayIngredients, selectedPodIndex)
+                }
+                className={`w-full py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors ${
+                  canCraft
+                    ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer'
+                    : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                }`}
+              >
+                <Beaker className="w-4 h-4" />
+                <span>
+                  {targetPod?.structureType
+                    ? `Craft ${activeRecipe.remedyName} for Pod ${selectedPodIndex + 1}`
+                    : 'Build a Kitchen Pod First'}
+                </span>
+              </button>
+
+              {targetPod?.structureType && (
+                <div className="text-[10px] font-mono text-slate-400 text-center">
+                  Target: {targetCrop ? targetCrop.name : 'Pod Crop'} · Pod {selectedPodIndex + 1} (
+                  {targetStructLabel})
+                </div>
+              )}
+            </div>
+
+            {/* Active Crafted Item Slot with Persistent Glow & Target Tag */}
+            <div
+              className={`rounded-xl border p-3.5 space-y-2.5 ${
+                craftedRemedy
+                  ? 'animate-crafted-glow bg-emerald-950/60 border-emerald-400'
+                  : 'bg-slate-900/60 border-slate-800'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-mono uppercase tracking-wider font-bold text-emerald-300 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Active Crafted Remedy Slot</span>
+                </span>
+                {craftedRemedy && (
+                  <button
+                    type="button"
+                    onClick={onDiscardRemedy}
+                    className="text-[10px] font-mono text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    Discard
+                  </button>
+                )}
+              </div>
+
+              {craftedRemedy ? (
+                <>
+                  <div>
+                    <div className="text-sm font-bold text-white">{craftedRemedy.remedyName}</div>
+                    <div className="text-[11px] text-emerald-200">
+                      {craftedRemedy.remedyEffectLabel}
+                    </div>
+                  </div>
+
+                  {/* Exact Ingredients Inside */}
+                  <div>
+                    <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400 mb-1">
+                      Ingredients Inside:
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {craftedRemedy.ingredients.map((id) => (
+                        <span
+                          key={id}
+                          className="px-2 py-0.5 rounded bg-slate-950/85 border border-emerald-500/40 text-[10px] font-mono text-emerald-200"
+                        >
+                          {getIngredientById(id).name}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Explicit Target Tag */}
+                  <div className="rounded-lg bg-slate-950/90 border border-amber-400/50 px-2.5 py-2 text-xs text-amber-100">
+                    <span className="font-mono text-[10px] uppercase tracking-wider text-amber-300 font-bold block">
+                      Apply To Target:
+                    </span>
+                    <span className="font-semibold">
+                      {craftedRemedy.targetCropName} · Pod {craftedRemedy.targetPodIndex + 1} (
+                      {craftedRemedy.targetStructureLabel})
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => onGoToGardenPod(craftedRemedy.targetPodIndex)}
+                    className="w-full py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <span>Take to Garden Pod {craftedRemedy.targetPodIndex + 1}</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </>
+              ) : (
+                <p className="text-xs text-slate-400">
+                  No remedy crafted yet. Gather the glowing ingredients above and click Craft to load this slot.
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

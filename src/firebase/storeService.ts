@@ -635,6 +635,56 @@ export async function syncStudentActiveGrows(profile: FarmerProfile): Promise<vo
     }
   }
 
+  for (const vrack of profile.verticalRacks ?? []) {
+    const growId = sanitizeDocId(`${uidPrefix}_vrack_${vrack.slotIndex}`);
+    const ref = doc(db, 'student_grows', growId);
+
+    if (vrack.built && vrack.towerInstalled && vrack.cropId && vrack.plantedAtMs) {
+      const crop = getCropById(vrack.cropId as CropId);
+      if (!crop) continue;
+      const plantedAtMs = Math.max(0, Math.round(vrack.plantedAtMs));
+      const harvestReadyAtMs = Math.round(plantedAtMs + crop.maturityHours * 3600000);
+      const expectedYieldQty = Math.max(1, Math.min(50, Math.round(crop.servingsPerHarvest)));
+
+      try {
+        await setDoc(ref, {
+          growId,
+          studentUid: profile.farmerKey,
+          studentName,
+          schoolId,
+          schoolName,
+          grade,
+          cropId: crop.id.slice(0, 40),
+          itemTitle: crop.name.slice(0, 100),
+          category: 'harvest_produce',
+          plantedAtMs,
+          harvestReadyAtMs,
+          harvested: Boolean(vrack.harvested),
+          expectedYieldQty,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `student_grows/${growId}`);
+      }
+    } else {
+      try {
+        const snap = await getDoc(ref);
+        if (snap.exists() && snap.data()?.harvested === false) {
+          await setDoc(
+            ref,
+            {
+              harvested: true,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `student_grows/${growId}`);
+      }
+    }
+  }
+
   // Door 3 Compost in-progress indicator
   const compostGrowId = sanitizeDocId(`${uidPrefix}_door3_compost`);
   const compostRef = doc(db, 'student_grows', compostGrowId);

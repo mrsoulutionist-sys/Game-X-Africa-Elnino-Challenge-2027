@@ -496,7 +496,7 @@ export function buildWorkshopWallSignage(
   group.add(northBrandBoard);
 
   const sponsorWallGroup = new THREE.Group();
-  sponsorWallGroup.position.set(4.48, 2.52, 0.18);
+  sponsorWallGroup.position.set(8.9, 2.38, 0);
   sponsorWallGroup.rotation.y = -Math.PI * 0.5;
   group.add(sponsorWallGroup);
 

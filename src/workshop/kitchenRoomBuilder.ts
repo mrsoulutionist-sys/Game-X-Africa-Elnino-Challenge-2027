@@ -5,7 +5,12 @@ import {
   createPropBrandPlaque,
   type DynamicSponsorController,
 } from './sponsorSignage';
-import type { BuildStepId, TargetZoneId } from './steps';
+import {
+  getStationLabel,
+  type BuildStepId,
+  type KitchenBuildOption,
+  type TargetZoneId,
+} from './steps';
 
 export interface AABB {
   minX: number;
@@ -35,7 +40,11 @@ export interface KitchenRoomHandle {
   interactableObjects: THREE.Object3D[];
   sinkWaterStream: THREE.Mesh;
   setDoorOpenFactors: (gardenOpen: number, compostOpen: number) => void;
-  setActiveStepVisuals: (step: BuildStepId, isFillingSink: boolean) => void;
+  setActiveStepVisuals: (
+    step: BuildStepId,
+    isFillingSink: boolean,
+    buildOption?: KitchenBuildOption
+  ) => void;
   update: (time: number, isFillingSink: boolean) => void;
   dispose: () => void;
 }
@@ -196,6 +205,77 @@ function createWicksAndCaddyProp(mats: WorkshopMaterials): THREE.Group {
   return g;
 }
 
+function createTowerBaseProp(mats: WorkshopMaterials): THREE.Group {
+  const g = new THREE.Group();
+
+  // Dark circular reservoir drum + crisp white top deck lid + center mounting collar
+  const drum = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.145, 0.135, 0.09, 24),
+    mats.darkMetalMat
+  );
+  drum.position.y = 0.045;
+  drum.castShadow = true;
+  g.add(drum);
+
+  const deck = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.158, 0.158, 0.015, 24),
+    mats.pvcMat
+  );
+  deck.position.y = 0.097;
+  deck.castShadow = true;
+  g.add(deck);
+
+  const collar = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.068, 0.074, 0.028, 20),
+    mats.pvcMat
+  );
+  collar.position.y = 0.118;
+  g.add(collar);
+
+  return g;
+}
+
+function createTowerSupplyProp(mats: WorkshopMaterials, spongeMat: THREE.Material): THREE.Group {
+  const g = new THREE.Group();
+
+  // Wooden organizer tray
+  addBox(g, 0.38, 0.02, 0.25, 0, 0.01, 0, mats.butcherBlockMat);
+
+  // Small tapered angled white cups + porous dark sponges
+  for (let i = 0; i < 3; i++) {
+    const cx = -0.105 + i * 0.085;
+    const cup = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.032, 0.02, 0.058, 16, 1, true),
+      mats.pvcMat
+    );
+    cup.position.set(cx, 0.048, -0.04);
+    cup.rotation.x = 0.35;
+    cup.castShadow = true;
+    g.add(cup);
+
+    const sponge = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.026, 0.018, 0.042, 12),
+      spongeMat
+    );
+    sponge.position.set(cx, 0.056, -0.036);
+    sponge.rotation.x = 0.35;
+    g.add(sponge);
+  }
+
+  // Extra dark cylindrical sponge plugs + seed packet
+  for (let s = 0; s < 3; s++) {
+    const sp = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.036, 12), spongeMat);
+    sp.position.set(-0.08 + s * 0.052, 0.038, 0.065);
+    sp.castShadow = true;
+    g.add(sp);
+  }
+
+  addBox(g, 0.085, 0.024, 0.1, 0.105, 0.032, 0.055, mats.leafMat);
+  addBox(g, 0.058, 0.026, 0.04, 0.105, 0.033, 0.055, mats.seedMat);
+
+  return g;
+}
+
 function createPitcherProp(mats: WorkshopMaterials): { group: THREE.Group; waterFill: THREE.Mesh } {
   const group = new THREE.Group();
 
@@ -299,14 +379,89 @@ export function buildKitchenWorkshopRoom(
   ceiling.position.set(0, 3.35, -0.08);
   group.add(ceiling);
 
-  // Walls
+  // Walls (East wall opens via a 4.8m wide archway Z[-2.35, 2.45] into the Open Vertical Tower Bay)
   addBox(group, 9.2, 3.35, 0.14, 0, 1.675, -4.46, mats.wallMat, false, true); // North
   addBox(group, 9.2, 3.35, 0.14, 0, 1.675, 4.32, mats.wallMat, false, true); // South
   addBox(group, 0.14, 3.35, 8.8, -4.58, 1.675, -0.08, mats.wallMat, false, true); // West
-  addBox(group, 0.14, 3.35, 8.8, 4.58, 1.675, -0.08, mats.wallMat, false, true); // East
+
+  // Split East Wall flanking the 4.8m wide Open Vertical Bay archway (Z[-2.35, 2.45])
+  addBox(group, 0.14, 3.35, 2.18, 4.58, 1.675, -3.44, mats.wallMat, false, true); // East North stub
+  addBox(group, 0.14, 3.35, 2.0, 4.58, 1.675, 3.45, mats.wallMat, false, true); // East South stub
+  addBox(group, 0.16, 0.67, 4.82, 4.58, 3.015, 0.05, mats.wallMat, false, true); // Archway header beam
+  // Architectural archway trim posts & crossbar
+  addBox(group, 0.18, 2.7, 0.12, 4.58, 1.35, -2.35, mats.cabinetDarkMat, false, true);
+  addBox(group, 0.18, 2.7, 0.12, 4.58, 1.35, 2.45, mats.cabinetDarkMat, false, true);
+  addBox(group, 0.2, 0.1, 4.92, 4.58, 2.68, 0.05, mats.cabinetDarkMat, false, true);
+
+  colliders.push({ minX: 4.48, maxX: 4.68, minZ: -4.48, maxZ: -2.35 });
+  colliders.push({ minX: 4.48, maxX: 4.68, minZ: 2.45, maxZ: 4.45 });
+
+  // Illuminated Archway Sign above entrance to the Open Vertical Tower Bay
+  const bayArchCanvas = document.createElement('canvas');
+  bayArchCanvas.width = 768;
+  bayArchCanvas.height = 144;
+  const bctx = bayArchCanvas.getContext('2d')!;
+  bctx.fillStyle = '#0f172a';
+  bctx.fillRect(0, 0, 768, 144);
+  bctx.strokeStyle = '#34d399';
+  bctx.lineWidth = 6;
+  bctx.strokeRect(8, 8, 752, 128);
+  bctx.fillStyle = '#34d399';
+  bctx.font = 'bold 24px ui-monospace, monospace';
+  bctx.textAlign = 'center';
+  bctx.fillText('ROOM 1 · OPTION 1 FABRICATION SPACE', 384, 52);
+  bctx.fillStyle = '#ffffff';
+  bctx.font = 'bold 42px system-ui, -apple-system, sans-serif';
+  bctx.fillText('OPEN VERTICAL TOWER BAY →', 384, 108);
+  const bayArchTex = new THREE.CanvasTexture(bayArchCanvas);
+  bayArchTex.colorSpace = THREE.SRGBColorSpace;
+  const bayArchMat = new THREE.MeshBasicMaterial({ map: bayArchTex });
+  disposableExtras.push(bayArchTex, bayArchMat);
+  const bayArchSign = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 0.48), bayArchMat);
+  bayArchSign.position.set(4.46, 3.0, 0.05);
+  bayArchSign.rotation.y = -Math.PI * 0.5;
+  group.add(bayArchSign);
+
+  // Open East Vertical Tower Bay Enclosure (X[4.55, 8.98], Z[-3.45, 3.45], Y[0, 3.35])
+  const bayFloor = new THREE.Mesh(new THREE.PlaneGeometry(4.5, 6.95), mats.floorMat);
+  bayFloor.rotation.x = -Math.PI * 0.5;
+  bayFloor.position.set(6.78, 0, 0);
+  bayFloor.receiveShadow = true;
+  group.add(bayFloor);
+
+  const bayCeiling = new THREE.Mesh(new THREE.PlaneGeometry(4.5, 6.95), mats.ceilingMat);
+  bayCeiling.rotation.x = Math.PI * 0.5;
+  bayCeiling.position.set(6.78, 3.35, 0);
+  group.add(bayCeiling);
+
+  // Emerald-bordered fabrication zone floor mat around Vertical Tower Pedestal
+  const bayMatBorder = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.75, 3.15),
+    new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.22 })
+  );
+  bayMatBorder.rotation.x = -Math.PI * 0.5;
+  bayMatBorder.position.set(6.65, 0.004, 0);
+  group.add(bayMatBorder);
+  disposableExtras.push(bayMatBorder.material as THREE.Material);
+
+  addBox(group, 0.14, 3.35, 7.05, 9.02, 1.675, 0, mats.wallMat, false, true); // Far East wall
+  addBox(group, 4.55, 3.35, 0.14, 6.78, 1.675, -3.52, mats.wallMat, false, true); // Bay North wall
+  addBox(group, 4.55, 3.35, 0.14, 6.78, 1.675, 3.52, mats.wallMat, false, true); // Bay South wall
+  colliders.push({ minX: 8.88, maxX: 9.15, minZ: -3.55, maxZ: 3.55 });
+  colliders.push({ minX: 4.55, maxX: 9.12, minZ: -3.65, maxZ: -3.38 });
+  colliders.push({ minX: 4.55, maxX: 9.12, minZ: 3.38, maxZ: 3.65 });
+
+  // Daylight Clerestory Window on Bay North Wall + Backsplashes
+  addBox(group, 1.85, 1.15, 0.06, 6.75, 2.25, -3.44, mats.cabinetDarkMat, false, false);
+  const bayWindowPane = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.0), mats.windowGlowMat);
+  bayWindowPane.position.set(6.75, 2.25, -3.405);
+  group.add(bayWindowPane);
+  addBox(group, 3.2, 0.72, 0.025, 6.75, 1.26, -3.44, mats.tileMat, false, true); // Bay North tile
+  addBox(group, 2.4, 0.92, 0.025, 6.7, 1.36, 3.44, mats.tileMat, false, true); // Bay South tile
 
   // Baseboards on South & open walls
   addBox(group, 9.1, 0.1, 0.03, 0, 0.05, 4.24, mats.cabinetDarkMat, false, true);
+  addBox(group, 4.4, 0.1, 0.03, 6.78, 0.05, 3.43, mats.cabinetDarkMat, false, true);
 
   // Helper to build a South-wall walk-through door with swinging hinge pivot & floor portal glow
   const buildSouthWalkDoor = (
@@ -564,7 +719,7 @@ export function buildKitchenWorkshopRoom(
   };
   addWovenBasket(-4.32, 1.74, -1.45, 0.13, 0.1, 0.15);
   addWovenBasket(-4.32, 1.74, 0.55, 0.14, 0.11, 0.17);
-  addWovenBasket(4.32, 1.74, -0.55, 0.13, 0.1, 0.15);
+  addWovenBasket(4.32, 1.74, 3.34, 0.13, 0.1, 0.15);
   addWovenBasket(-4.12, 0.0, 3.65, 0.22, 0.17, 0.32);
 
   // 3. Tiled Ceramic Patterned Backsplash Panels
@@ -574,8 +729,8 @@ export function buildKitchenWorkshopRoom(
   addBox(group, 1.66, 0.39, 0.025, -1.9, 1.095, -4.38, mats.tileMat, false, true);
   // West backsplash
   addBox(group, 0.025, 1.18, 6.08, -4.5, 1.49, -0.44, mats.tileMat, false, true);
-  // East backsplash
-  addBox(group, 0.025, 1.18, 3.85, 4.5, 1.49, 0.175, mats.tileMat, false, true);
+  // South-East Kitchen backsplash (above relocated Option 2 wicks counter)
+  addBox(group, 0.025, 1.18, 1.64, 4.5, 1.49, 3.34, mats.tileMat, false, true);
 
   // 4. North Counter Run (X[-4.5, 2.55], Z[-4.38, -3.48], top y = 0.90)
   addBox(group, 7.05, 0.08, 0.82, -0.975, 0.04, -3.96, mats.cabinetDarkMat); // toe-kick
@@ -699,17 +854,59 @@ export function buildKitchenWorkshopRoom(
   addBox(group, 0.34, 0.038, 3.2, -4.34, 1.72, -0.5, mats.butcherBlockMat);
   colliders.push({ minX: -4.55, maxX: -3.52, minZ: -3.52, maxZ: 2.65 });
 
-  // 8. East Counter Run (X[3.56, 4.52], Z[-1.75, 2.1], top y = 0.90)
-  addBox(group, 0.84, 0.08, 3.85, 4.08, 0.04, 0.175, mats.cabinetDarkMat);
-  addBox(group, 0.88, 0.78, 3.85, 4.06, 0.47, 0.175, mats.cabinetMat);
-  addBox(group, 0.94, 0.045, 3.85, 4.03, 0.882, 0.175, mats.quartzMat);
-  for (let i = 0; i < 4; i++) {
-    const cz = -1.25 + i * 0.95;
-    addBox(group, 0.025, 0.64, 0.82, 3.61, 0.48, cz, mats.cabinetDarkMat, false, true);
-    addBox(group, 0.025, 0.14, 0.018, 3.59, 0.58, cz - 0.28, mats.chromeMat, false, false);
+  // 8. South-East Kitchen Counter Run for Option 2 Wicks & Seed Caddy (X[3.56, 4.52], Z[2.52, 4.16], clear of East Archway & Door 3)
+  addBox(group, 0.84, 0.08, 1.64, 4.08, 0.04, 3.34, mats.cabinetDarkMat);
+  addBox(group, 0.88, 0.78, 1.64, 4.06, 0.47, 3.34, mats.cabinetMat);
+  addBox(group, 0.94, 0.045, 1.64, 4.03, 0.882, 3.34, mats.quartzMat);
+  for (let i = 0; i < 2; i++) {
+    const cz = 2.92 + i * 0.84;
+    addBox(group, 0.025, 0.64, 0.74, 3.61, 0.48, cz, mats.cabinetDarkMat, false, true);
+    addBox(group, 0.025, 0.14, 0.018, 3.59, 0.58, cz - 0.24, mats.chromeMat, false, false);
   }
-  addBox(group, 0.34, 0.038, 2.4, 4.34, 1.72, 0.175, mats.butcherBlockMat);
-  colliders.push({ minX: 3.52, maxX: 4.55, minZ: -1.8, maxZ: 2.15 });
+  addBox(group, 0.34, 0.038, 1.35, 4.34, 1.72, 3.34, mats.butcherBlockMat);
+  colliders.push({ minX: 3.52, maxX: 4.55, minZ: 2.50, maxZ: 4.20 });
+
+  // 8b. Open East Vertical Tower Bay Counters & Central Pedestal
+  // Bay North Counter (X[5.20, 8.30], Z[-3.44, -2.54], top y = 0.90) -> Base Station (left) & Drill Station (right)
+  addBox(group, 3.1, 0.08, 0.82, 6.75, 0.04, -3.02, mats.cabinetDarkMat);
+  addBox(group, 3.1, 0.78, 0.86, 6.75, 0.47, -3.0, mats.cabinetMat);
+  addBox(group, 3.1, 0.045, 0.92, 6.75, 0.882, -2.98, mats.quartzMat);
+  for (let i = 0; i < 3; i++) {
+    const bx = 5.75 + i * 1.0;
+    addBox(group, 0.88, 0.64, 0.025, bx, 0.48, -2.565, mats.cabinetDarkMat, false, true);
+    addBox(group, 0.14, 0.018, 0.025, bx + 0.28, 0.58, -2.545, mats.chromeMat, false, false);
+  }
+  colliders.push({ minX: 5.18, maxX: 8.32, minZ: -3.48, maxZ: -2.52 });
+
+  // Bay South Counter (X[5.55, 7.85], Z[2.54, 3.44], top y = 0.90) -> Cups, Sponges & Seeds Caddy
+  addBox(group, 2.3, 0.08, 0.82, 6.7, 0.04, 3.02, mats.cabinetDarkMat);
+  addBox(group, 2.3, 0.78, 0.86, 6.7, 0.47, 3.0, mats.cabinetMat);
+  addBox(group, 2.3, 0.045, 0.92, 6.7, 0.882, 2.98, mats.quartzMat);
+  for (let i = 0; i < 2; i++) {
+    const bx = 6.15 + i * 1.1;
+    addBox(group, 0.96, 0.64, 0.025, bx, 0.48, 2.565, mats.cabinetDarkMat, false, true);
+    addBox(group, 0.14, 0.018, 0.025, bx - 0.28, 0.58, 2.545, mats.chromeMat, false, false);
+  }
+  colliders.push({ minX: 5.52, maxX: 7.88, minZ: 2.52, maxZ: 3.48 });
+
+  // Bay Center Vertical Tower Fabrication Pedestal (X[6.03, 7.27], Z[-1.05, 1.05], top y = 0.928)
+  const towerBench = new THREE.Group();
+  towerBench.position.set(6.65, 0, 0);
+  addBox(towerBench, 1.08, 0.08, 1.92, 0, 0.04, 0, mats.cabinetDarkMat);
+  addBox(towerBench, 1.12, 0.78, 1.96, 0, 0.47, 0, mats.cabinetMat);
+  for (let i = 0; i < 2; i++) {
+    const tz = -0.48 + i * 0.96;
+    addBox(towerBench, 0.025, 0.64, 0.84, -0.565, 0.48, tz, mats.cabinetDarkMat, false, true);
+    addBox(towerBench, 0.025, 0.64, 0.84, 0.565, 0.48, tz, mats.cabinetDarkMat, false, true);
+    addBox(towerBench, 0.025, 0.018, 0.14, -0.585, 0.72, tz, mats.chromeMat, false, false);
+    addBox(towerBench, 0.025, 0.018, 0.14, 0.585, 0.72, tz, mats.chromeMat, false, false);
+  }
+  addBox(towerBench, 1.24, 0.06, 2.1, 0, 0.89, 0, mats.butcherBlockMat, true, true);
+  addBox(towerBench, 0.86, 0.008, 1.72, 0, 0.924, 0, mats.matPadMat, false, true);
+  tagTargetZone(towerBench, 'tower_workbench');
+  interactableObjects.push(towerBench);
+  group.add(towerBench);
+  colliders.push({ minX: 5.98, maxX: 7.32, minZ: -1.08, maxZ: 1.08 });
 
   // 9. Central Butcher-Block Island Workbench (X[-1.42, 1.42], Z[-0.68, 0.68], top y = 0.92)
   const island = new THREE.Group();
@@ -800,11 +997,18 @@ export function buildKitchenWorkshopRoom(
   group.add(island);
   colliders.push({ minX: -1.45, maxX: 1.45, minZ: -0.72, maxZ: 0.72 });
 
-  // 10. Two Hanging Pendant Lights over Central Island (raised for clear sightlines + gentle sway)
+  // 10. Four Hanging Pendant Lights (2 over Central Island + 2 over Open East Vertical Bay Pedestal)
   const pendants: THREE.Group[] = [];
-  [-0.68, 0.68].forEach((px) => {
+  (
+    [
+      [-0.68, 0],
+      [0.68, 0],
+      [6.65, -0.58],
+      [6.65, 0.58],
+    ] as const
+  ).forEach(([px, pz]) => {
     const pendant = new THREE.Group();
-    pendant.position.set(px, 3.35, 0);
+    pendant.position.set(px, 3.35, pz);
     // Suspension rod from ceiling y=3.35 down to 2.42
     const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.93, 8), mats.darkMetalMat);
     rod.position.y = -0.465;
@@ -833,7 +1037,7 @@ export function buildKitchenWorkshopRoom(
     pendants.push(pendant);
   });
 
-  // 11. Interactive Tool & Supply Stations on Perimeter Counters
+  // 11. Interactive Tool & Supply Stations (Main Kitchen Option 2 + Open Bay Option 1)
   const sawProp = createHacksawProp(mats);
   sawProp.position.set(-3.92, 0.905, -1.15);
   sawProp.rotation.y = Math.PI * 0.5;
@@ -848,11 +1052,39 @@ export function buildKitchenWorkshopRoom(
   group.add(drillProp);
 
   const wicksProp = createWicksAndCaddyProp(mats);
-  wicksProp.position.set(3.92, 0.905, 0.15);
+  wicksProp.position.set(3.92, 0.905, 3.34);
   wicksProp.rotation.y = -Math.PI * 0.5;
   tagTargetZone(wicksProp, 'wick_station');
   interactableObjects.push(wicksProp);
   group.add(wicksProp);
+
+  // Open East Bay Dedicated Stations (Option 1 Vertical Tower)
+  const towerBaseProp = createTowerBaseProp(mats);
+  towerBaseProp.position.set(5.85, 0.905, -2.96);
+  tagTargetZone(towerBaseProp, 'tower_base_station');
+  interactableObjects.push(towerBaseProp);
+  group.add(towerBaseProp);
+
+  const towerDrillProp = createDrillProp(mats);
+  towerDrillProp.position.set(7.55, 0.905, -2.96);
+  towerDrillProp.rotation.y = -Math.PI * 0.15;
+  tagTargetZone(towerDrillProp, 'tower_drill_station');
+  interactableObjects.push(towerDrillProp);
+  group.add(towerDrillProp);
+
+  const towerSpongeStationMat = new THREE.MeshStandardMaterial({
+    color: 0x473c35,
+    roughness: 0.94,
+    metalness: 0.0,
+  });
+  disposableExtras.push(towerSpongeStationMat);
+
+  const towerSupplyProp = createTowerSupplyProp(mats, towerSpongeStationMat);
+  towerSupplyProp.position.set(6.65, 0.905, 2.96);
+  towerSupplyProp.rotation.y = Math.PI;
+  tagTargetZone(towerSupplyProp, 'tower_supply_station');
+  interactableObjects.push(towerSupplyProp);
+  group.add(towerSupplyProp);
 
   if (sponsorController) {
     // Persistent tool & supply station plaques ("The Hacksaw", "The Drill", "The Seeds")
@@ -890,7 +1122,7 @@ export function buildKitchenWorkshopRoom(
       maxAnisotropy,
       disposables: disposableExtras,
     });
-    seedsPlaque.position.set(4.36, 1.12, 0.15);
+    seedsPlaque.position.set(4.36, 1.12, 3.34);
     seedsPlaque.rotation.y = -Math.PI * 0.5;
     group.add(seedsPlaque);
   }
@@ -905,11 +1137,26 @@ export function buildKitchenWorkshopRoom(
   const sawBeacon = createBeacon(-3.92, 0.905, -1.15);
   const benchBeacon = createBeacon(0, 0.928, 0.52);
   const drillBeacon = createBeacon(1.2, 0.905, -3.86);
-  const wickBeacon = createBeacon(3.92, 0.905, 0.15);
+  const wickBeacon = createBeacon(3.92, 0.905, 3.34);
+  const towerBaseBeacon = createBeacon(5.85, 0.905, -2.96);
+  const towerBenchBeacon = createBeacon(6.05, 0.928, 0);
+  const towerDrillBeacon = createBeacon(7.55, 0.905, -2.96);
+  const towerSupplyBeacon = createBeacon(6.65, 0.905, 2.96);
   const sinkBeacon = createBeacon(-1.9, 0.905, -3.65);
   const gardenExitBeacon = createBeacon(-1.45, 0.02, 3.75);
 
-  [sawBeacon, benchBeacon, drillBeacon, wickBeacon, sinkBeacon, gardenExitBeacon].forEach((b) => {
+  [
+    sawBeacon,
+    benchBeacon,
+    drillBeacon,
+    wickBeacon,
+    towerBaseBeacon,
+    towerBenchBeacon,
+    towerDrillBeacon,
+    towerSupplyBeacon,
+    sinkBeacon,
+    gardenExitBeacon,
+  ].forEach((b) => {
     group.add(b.group);
     disposableExtras.push(b.ring.geometry, b.ring.material as THREE.Material, b.arrow.geometry, b.arrow.material as THREE.Material);
   });
@@ -944,12 +1191,48 @@ export function buildKitchenWorkshopRoom(
     },
     wick_station: {
       id: 'wick_station',
-      label: 'Wicks & Seed Caddy (East Counter)',
-      position: new THREE.Vector3(3.92, 0.91, 0.15),
+      label: 'Wicks & Seed Caddy (South-East Counter)',
+      position: new THREE.Vector3(3.92, 0.91, 3.34),
       interactRadius: 2.25,
       beaconGroup: wickBeacon.group,
       beaconRing: wickBeacon.ring,
       beaconArrow: wickBeacon.arrow,
+    },
+    tower_base_station: {
+      id: 'tower_base_station',
+      label: 'Reservoir Base (Vertical Bay North)',
+      position: new THREE.Vector3(5.85, 0.91, -2.96),
+      interactRadius: 2.25,
+      beaconGroup: towerBaseBeacon.group,
+      beaconRing: towerBaseBeacon.ring,
+      beaconArrow: towerBaseBeacon.arrow,
+    },
+    tower_workbench: {
+      id: 'tower_workbench',
+      label: 'Vertical Bay Pedestal',
+      position: new THREE.Vector3(6.65, 0.93, 0),
+      interactRadius: 2.45,
+      beaconGroup: towerBenchBeacon.group,
+      beaconRing: towerBenchBeacon.ring,
+      beaconArrow: towerBenchBeacon.arrow,
+    },
+    tower_drill_station: {
+      id: 'tower_drill_station',
+      label: 'Hole-Saw Drill (Vertical Bay NE)',
+      position: new THREE.Vector3(7.55, 0.91, -2.96),
+      interactRadius: 2.25,
+      beaconGroup: towerDrillBeacon.group,
+      beaconRing: towerDrillBeacon.ring,
+      beaconArrow: towerDrillBeacon.arrow,
+    },
+    tower_supply_station: {
+      id: 'tower_supply_station',
+      label: 'Angled Cups, Sponges & Seeds (Bay South)',
+      position: new THREE.Vector3(6.65, 0.91, 2.96),
+      interactRadius: 2.25,
+      beaconGroup: towerSupplyBeacon.group,
+      beaconRing: towerSupplyBeacon.ring,
+      beaconArrow: towerSupplyBeacon.arrow,
     },
     sink: {
       id: 'sink',
@@ -971,18 +1254,34 @@ export function buildKitchenWorkshopRoom(
     },
   };
 
-  let currentActiveZone: TargetZoneId | null = 'saw_station';
+  let currentActiveZone: TargetZoneId | null = 'tower_base_station';
 
-  const setActiveStepVisuals = (step: BuildStepId, isFillingSink: boolean) => {
-    // Show/hide perimeter tool props once picked up
-    sawProp.visible = step === 'GET_SAW';
-    drillProp.visible =
+  const setActiveStepVisuals = (
+    step: BuildStepId,
+    isFillingSink: boolean,
+    buildOption: KitchenBuildOption = 'tower'
+  ) => {
+    const isTower = buildOption === 'tower';
+    const needFirstStation = step === 'GET_SAW';
+    const needDrillStation =
       step === 'GET_SAW' || step === 'CUT_AND_ASSEMBLE_PVC' || step === 'GET_DRILL';
-    wicksProp.visible =
+    const needSupplyStation =
       step !== 'THREAD_WICKS_AND_PLANT' &&
       step !== 'FILL_AT_SINK' &&
       step !== 'POUR_AND_GROW' &&
       step !== 'COMPLETE';
+
+    sawProp.visible = isTower || needFirstStation;
+    drillProp.visible = isTower || needDrillStation;
+    wicksProp.visible = isTower || needSupplyStation;
+
+    towerBaseProp.visible = !isTower || needFirstStation;
+    towerDrillProp.visible = !isTower || needDrillStation;
+    towerSupplyProp.visible = !isTower || needSupplyStation;
+
+    (Object.keys(targetZones) as TargetZoneId[]).forEach((z) => {
+      targetZones[z].label = getStationLabel(z, buildOption);
+    });
 
     // Pitcher sits beside sink until poured, and moves under the faucet while filling!
     const pitcherAtSink = step !== 'POUR_AND_GROW' && step !== 'COMPLETE';
@@ -996,17 +1295,29 @@ export function buildKitchenWorkshopRoom(
     }
     sinkWaterStream.visible = isFillingSink;
 
-    const zoneMap: Record<BuildStepId, TargetZoneId | null> = {
-      GET_SAW: 'saw_station',
-      CUT_AND_ASSEMBLE_PVC: 'workbench',
-      GET_DRILL: 'drill_station',
-      DRILL_PORTS: 'workbench',
-      GET_WICKS: 'wick_station',
-      THREAD_WICKS_AND_PLANT: 'workbench',
-      FILL_AT_SINK: 'sink',
-      POUR_AND_GROW: 'workbench',
-      COMPLETE: 'garden_exit',
-    };
+    const zoneMap: Record<BuildStepId, TargetZoneId | null> = isTower
+      ? {
+          GET_SAW: 'tower_base_station',
+          CUT_AND_ASSEMBLE_PVC: 'tower_workbench',
+          GET_DRILL: 'tower_drill_station',
+          DRILL_PORTS: 'tower_workbench',
+          GET_WICKS: 'tower_supply_station',
+          THREAD_WICKS_AND_PLANT: 'tower_workbench',
+          FILL_AT_SINK: 'sink',
+          POUR_AND_GROW: 'tower_workbench',
+          COMPLETE: 'garden_exit',
+        }
+      : {
+          GET_SAW: 'saw_station',
+          CUT_AND_ASSEMBLE_PVC: 'workbench',
+          GET_DRILL: 'drill_station',
+          DRILL_PORTS: 'workbench',
+          GET_WICKS: 'wick_station',
+          THREAD_WICKS_AND_PLANT: 'workbench',
+          FILL_AT_SINK: 'sink',
+          POUR_AND_GROW: 'workbench',
+          COMPLETE: 'garden_exit',
+        };
 
     currentActiveZone = zoneMap[step];
     (Object.keys(targetZones) as TargetZoneId[]).forEach((z) => {
@@ -1030,6 +1341,13 @@ export function buildKitchenWorkshopRoom(
       0.905 + (currentActiveZone === 'drill_station' && drillProp.visible ? 0.028 + Math.sin(time * 3.1) * 0.018 : 0);
     wicksProp.position.y =
       0.905 + (currentActiveZone === 'wick_station' && wicksProp.visible ? 0.028 + Math.sin(time * 3.1) * 0.018 : 0);
+
+    towerBaseProp.position.y =
+      0.905 + (currentActiveZone === 'tower_base_station' && towerBaseProp.visible ? 0.028 + Math.sin(time * 3.1) * 0.018 : 0);
+    towerDrillProp.position.y =
+      0.905 + (currentActiveZone === 'tower_drill_station' && towerDrillProp.visible ? 0.028 + Math.sin(time * 3.1) * 0.018 : 0);
+    towerSupplyProp.position.y =
+      0.905 + (currentActiveZone === 'tower_supply_station' && towerSupplyProp.visible ? 0.028 + Math.sin(time * 3.1) * 0.018 : 0);
 
     // Gentle window-sill herbs & warm sunlit beam shimmer
     herbSprigs.forEach((sp, idx) => {
@@ -1082,7 +1400,7 @@ export function buildKitchenWorkshopRoom(
     compostDoorPivot.rotation.y = THREE.MathUtils.clamp(compostOpen, 0, 1) * 1.25;
   };
 
-  setActiveStepVisuals('GET_SAW', false);
+  setActiveStepVisuals('GET_SAW', false, 'tower');
 
   return {
     group,

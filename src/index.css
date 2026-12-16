@@ -157,6 +157,36 @@
   animation: solarWarningPulse 1.15s ease-in-out infinite;
 }
 
+@keyframes bioOrbGlow {
+  0%,
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.85), 0 0 18px rgba(16, 185, 129, 0.9);
+  }
+  50% {
+    transform: scale(1.14);
+    box-shadow: 0 0 0 6px rgba(251, 191, 36, 0.9), 0 0 28px rgba(52, 211, 153, 1);
+  }
+}
+
+@keyframes craftedItemGlow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.85), 0 0 22px rgba(16, 185, 129, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 3px rgba(250, 204, 21, 0.9), 0 0 32px rgba(52, 211, 153, 0.72);
+  }
+}
+
+.animate-bio-orb {
+  animation: bioOrbGlow 1.35s ease-in-out infinite;
+}
+
+.animate-crafted-glow {
+  animation: craftedItemGlow 1.8s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-pet-idle,
   .animate-pet-hop,
@@ -164,7 +194,9 @@
   .animate-heart-float,
   .animate-banner-marquee,
   .animate-banner-flash,
-  .animate-solar-warning {
+  .animate-solar-warning,
+  .animate-bio-orb,
+  .animate-crafted-glow {
     animation: none;
   }
 }

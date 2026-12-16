@@ -555,6 +555,33 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["slotId", "room", "targetKey", "label", "displayMode", "partnerName", "tagline", "accentHex", "bgHex", "logoDataUrl", "active", "actionTokenId", "updatedByAdminName", "createdAt", "updatedAt"]
+    },
+    "VerticalRacksDoc": {
+      "title": "VerticalRacksDoc",
+      "description": "Stores the student's 3 dedicated Vertical Hydroponic Tower rack slots in the Garden Yard, including material choice, assembly status, placed tower state, and live crop timers.",
+      "type": "object",
+      "properties": {
+        "farmerKey": {
+          "type": "string",
+          "description": "SHA-256 hex digest matching parent farmer document key.",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "slots": {
+          "type": "array",
+          "description": "Fixed 3-element array of vertical tower rack slots (slotIndex 0, 1, 2)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["farmerKey", "slots", "updatedAt"]
     }
   },
   "firestore": {
@@ -563,6 +590,12 @@
         "$ref": "#/entities/FarmerProfile"
       },
       "description": "Stores each farmer's persistent kitchen fabrication progress, vertical rack size, timestamped tier crops, compost yield cycle counters, and El Nino drought resilience metrics."
+    },
+    "/farmers/{farmerKey}/vertical_racks/{docId}": {
+      "schema": {
+        "$ref": "#/entities/VerticalRacksDoc"
+      },
+      "description": "Stores the student's 3 allocated Garden Vertical Tower Rack slots (docId == 'slots') for building up to 3 vertical racks and placing Room 1 vertical towers."
     },
     "/parents/{parentKey}": {
       "schema": {

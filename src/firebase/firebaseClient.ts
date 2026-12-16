@@ -42,6 +42,11 @@ import {
   type SolarStepNumber,
   type SolarWiringMode,
 } from '../workshop/solarData';
+import {
+  createDefaultVerticalRacks,
+  sanitizeVerticalRacks,
+  type VerticalTowerRackSlot,
+} from '../workshop/verticalRacks';
 import { syncLeaderboardStudent } from './leaderboardService';
 
 export type ActiveZone = 'kitchen' | 'garden' | 'compost' | 'solar';
@@ -116,6 +121,7 @@ export interface FarmerProfile {
   bestCompetitionMs?: number | null;
   builtRacks: BuiltRackRecord[];
   ecoBuilderPoints: number;
+  verticalRacks: VerticalTowerRackSlot[];
   solar: SolarProgressState;
   role?: 'student';
   schoolName?: string;
@@ -791,6 +797,7 @@ function hydrateFarmerProfileFromDoc(
         : null,
     builtRacks: sanitizedBuiltRacks,
     ecoBuilderPoints: resolvedEcoPoints,
+    verticalRacks: createDefaultVerticalRacks(resolvedFarmerName),
     solar: sanitizeSolar(data),
     role: 'student',
     ...(resolvedSchoolName ? { schoolName: resolvedSchoolName } : {}),
@@ -798,6 +805,107 @@ function hydrateFarmerProfileFromDoc(
     ...(resolvedGrade ? { grade: resolvedGrade } : {}),
     ...(resolvedTeacher ? { teacherName: resolvedTeacher } : {}),
   };
+}
+
+function getVerticalRacksLocalStorageKey(farmerKey: string): string {
+  return `gxa_vertical_racks_${farmerKey}`;
+}
+
+function readCachedVerticalRacks(
+  farmerKey: string,
+  fallbackBuilderName: string
+): VerticalTowerRackSlot[] | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(getVerticalRacksLocalStorageKey(farmerKey));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    return sanitizeVerticalRacks(parsed, fallbackBuilderName);
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedVerticalRacks(farmerKey: string, slots: VerticalTowerRackSlot[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(getVerticalRacksLocalStorageKey(farmerKey), JSON.stringify(slots));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+const verticalRacksDocExists = new Set<string>();
+
+export async function loadVerticalRacks(
+  farmerKey: string,
+  fallbackBuilderName = 'Farmer'
+): Promise<VerticalTowerRackSlot[]> {
+  const cached = readCachedVerticalRacks(farmerKey, fallbackBuilderName);
+  if (!/^[a-f0-9]{64}$/.test(farmerKey)) {
+    return cached ?? createDefaultVerticalRacks(fallbackBuilderName);
+  }
+  const path = `farmers/${farmerKey}/vertical_racks/slots`;
+  try {
+    const snap = await getDoc(doc(db, 'farmers', farmerKey, 'vertical_racks', 'slots'));
+    if (snap.exists()) {
+      verticalRacksDocExists.add(farmerKey);
+      const d = snap.data() as Record<string, unknown>;
+      const sanitized = sanitizeVerticalRacks(d.slots, fallbackBuilderName);
+      writeCachedVerticalRacks(farmerKey, sanitized);
+      return sanitized;
+    }
+    if (cached) return cached;
+    return createDefaultVerticalRacks(fallbackBuilderName);
+  } catch (err) {
+    logFirestoreListenerError(err, OperationType.GET, path);
+    return cached ?? createDefaultVerticalRacks(fallbackBuilderName);
+  }
+}
+
+export async function saveVerticalRacks(
+  farmerKey: string,
+  slots: VerticalTowerRackSlot[],
+  fallbackBuilderName = 'Farmer'
+): Promise<VerticalTowerRackSlot[]> {
+  const cleanSlots = sanitizeVerticalRacks(slots, fallbackBuilderName);
+  writeCachedVerticalRacks(farmerKey, cleanSlots);
+  if (!/^[a-f0-9]{64}$/.test(farmerKey)) {
+    return cleanSlots;
+  }
+  const path = `farmers/${farmerKey}/vertical_racks/slots`;
+  const ref = doc(db, 'farmers', farmerKey, 'vertical_racks', 'slots');
+  try {
+    if (!verticalRacksDocExists.has(farmerKey)) {
+      const existingSnap = await getDoc(ref);
+      if (existingSnap.exists()) {
+        verticalRacksDocExists.add(farmerKey);
+      }
+    }
+
+    if (verticalRacksDocExists.has(farmerKey)) {
+      await updateDoc(ref, {
+        farmerKey,
+        slots: cleanSlots,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        farmerKey,
+        slots: cleanSlots,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      verticalRacksDocExists.add(farmerKey);
+    }
+  } catch (err) {
+    logFirestoreListenerError(
+      err,
+      verticalRacksDocExists.has(farmerKey) ? OperationType.UPDATE : OperationType.CREATE,
+      path
+    );
+  }
+  return cleanSlots;
 }
 
 export async function restoreFarmerByKey(farmerKey: string): Promise<FarmerProfile | null> {
@@ -808,7 +916,9 @@ export async function restoreFarmerByKey(farmerKey: string): Promise<FarmerProfi
     const snap = await getDoc(doc(db, 'farmers', farmerKey));
     if (!snap.exists()) return null;
     const data = snap.data() as Record<string, unknown>;
-    return hydrateFarmerProfileFromDoc(farmerKey, 'Farmer', data);
+    const hydrated = hydrateFarmerProfileFromDoc(farmerKey, 'Farmer', data);
+    hydrated.verticalRacks = await loadVerticalRacks(farmerKey, hydrated.farmerName);
+    return hydrated;
   } catch (err) {
     logFirestoreListenerError(err, OperationType.GET, path);
     return null;
@@ -882,8 +992,10 @@ export async function loginOrCreateFarmer(
     const resolvedGrade = cleanGrade || baseProfile.grade;
     const resolvedTeacher = cleanTeacherName || baseProfile.teacherName;
 
+    const loadedVerticalRacks = await loadVerticalRacks(farmerKey, baseProfile.farmerName);
     const profile: FarmerProfile = {
       ...baseProfile,
+      verticalRacks: loadedVerticalRacks,
       ...(resolvedSchoolName ? { schoolName: resolvedSchoolName } : {}),
       ...(resolvedSchoolKey ? { schoolKey: resolvedSchoolKey } : {}),
       ...(resolvedGrade ? { grade: resolvedGrade } : {}),
@@ -930,6 +1042,7 @@ export async function loginOrCreateFarmer(
     bestCompetitionMs: null,
     builtRacks: [],
     ecoBuilderPoints: 0,
+    verticalRacks: createDefaultVerticalRacks(farmerName),
     solar: { ...DEFAULT_SOLAR_PROGRESS },
     role: 'student',
     ...(cleanSchoolName ? { schoolName: cleanSchoolName, schoolKey } : {}),
@@ -938,7 +1051,7 @@ export async function loginOrCreateFarmer(
   };
 
   try {
-    const { door3, solar, ...baseFields } = freshProfile;
+    const { door3, solar, verticalRacks: _verticalRacks, ...baseFields } = freshProfile;
     await setDoc(ref, {
       ...baseFields,
       ...serializeDoor3(door3),
@@ -1282,8 +1395,10 @@ export async function loginOrRegisterStudentWithEmail(
     const resolvedGrade = cleanGrade || baseProfile.grade;
     const resolvedTeacher = cleanTeacherName || baseProfile.teacherName;
 
+    const loadedVerticalRacks = await loadVerticalRacks(farmerKey, baseProfile.farmerName);
     const profile: FarmerProfile = {
       ...baseProfile,
+      verticalRacks: loadedVerticalRacks,
       ...(resolvedSchoolName ? { schoolName: resolvedSchoolName } : {}),
       ...(resolvedSchoolKey ? { schoolKey: resolvedSchoolKey } : {}),
       ...(resolvedGrade ? { grade: resolvedGrade } : {}),
@@ -1330,6 +1445,7 @@ export async function loginOrRegisterStudentWithEmail(
     bestCompetitionMs: null,
     builtRacks: [],
     ecoBuilderPoints: 0,
+    verticalRacks: createDefaultVerticalRacks(fallbackDisplayName),
     solar: { ...DEFAULT_SOLAR_PROGRESS },
     role: 'student',
     ...(cleanSchoolName ? { schoolName: cleanSchoolName, schoolKey } : {}),
@@ -1338,7 +1454,7 @@ export async function loginOrRegisterStudentWithEmail(
   };
 
   try {
-    const { door3, solar, ...baseFields } = freshProfile;
+    const { door3, solar, verticalRacks: _verticalRacks, ...baseFields } = freshProfile;
     await setDoc(ref, {
       ...baseFields,
       ...serializeDoor3(door3),
@@ -1601,6 +1717,8 @@ function buildFarmerUpdatePayload(profile: FarmerProfile): {
   const cleanSolar = profile.solar ?? DEFAULT_SOLAR_PROGRESS;
   const cleanDoor3 = profile.door3 ?? DEFAULT_DOOR3_PROGRESS;
 
+  const cleanVerticalRacks = sanitizeVerticalRacks(profile.verticalRacks, cleanName);
+
   const updateFields: Record<string, unknown> = {
     farmerName: cleanName,
     activeZone,
@@ -1647,6 +1765,7 @@ function buildFarmerUpdatePayload(profile: FarmerProfile): {
       tiers: cleanTiers,
       builtRacks: cleanBuiltRacks,
       ecoBuilderPoints: cleanEcoBuilderPoints,
+      verticalRacks: cleanVerticalRacks,
       jojoLitres,
       jojoCapacity,
       litresSaved,
@@ -1686,6 +1805,12 @@ async function executeFarmerSaveOnce(profile: FarmerProfile): Promise<void> {
       handleFirestoreError(err, OperationType.UPDATE, path);
     }
   }
+
+  await saveVerticalRacks(
+    profile.farmerKey,
+    normalizedProfile.verticalRacks,
+    normalizedProfile.farmerName
+  );
 
   void syncLeaderboardStudent(normalizedProfile).catch((err) => {
     console.error('Failed to sync student progress to leaderboard:', err);

@@ -111,6 +111,78 @@ service cloud.firestore {
         && r.quickBuilt is bool;
     }
 
+    function isValidVerticalRackSlot(s) {
+      return s is map
+        && s.keys().hasAll([
+          'slotIndex',
+          'built',
+          'materialId',
+          'isRecyclable',
+          'builderName',
+          'builtAtMs',
+          'quickBuilt',
+          'towerInstalled',
+          'cropId',
+          'plantedAtMs',
+          'wateredAtMs',
+          'waterDurationHours',
+          'harvested'
+        ])
+        && s.keys().hasOnly([
+          'slotIndex',
+          'built',
+          'materialId',
+          'isRecyclable',
+          'builderName',
+          'builtAtMs',
+          'quickBuilt',
+          'towerInstalled',
+          'cropId',
+          'plantedAtMs',
+          'wateredAtMs',
+          'waterDurationHours',
+          'harvested'
+        ])
+        && s.slotIndex in [0, 1, 2]
+        && s.built is bool
+        && s.materialId in [
+          'reclaimed_pvc',
+          'pallet_wood',
+          'scrap_metal',
+          'upcycled_hdpe',
+          'standard_pvc',
+          'standard_timber'
+        ]
+        && s.isRecyclable is bool
+        && s.builderName is string
+        && s.builderName.size() >= 1
+        && s.builderName.size() <= 40
+        && s.builtAtMs is int
+        && s.builtAtMs >= 0
+        && s.quickBuilt is bool
+        && s.towerInstalled is bool
+        && (s.cropId == null || (s.cropId is string && s.cropId.size() >= 1 && s.cropId.size() <= 40))
+        && (s.plantedAtMs == null || (s.plantedAtMs is int && s.plantedAtMs >= 0))
+        && (s.wateredAtMs == null || (s.wateredAtMs is int && s.wateredAtMs >= 0))
+        && s.waterDurationHours is number
+        && s.waterDurationHours >= 1
+        && s.waterDurationHours <= 500
+        && s.harvested is bool;
+    }
+
+    function isValidVerticalRacksDoc(data, pathKey) {
+      return data.keys().hasAll(['farmerKey', 'slots', 'updatedAt'])
+        && data.keys().hasOnly(['farmerKey', 'slots', 'createdAt', 'updatedAt'])
+        && data.farmerKey == pathKey
+        && data.slots is list
+        && data.slots.size() == 3
+        && isValidVerticalRackSlot(data.slots[0])
+        && isValidVerticalRackSlot(data.slots[1])
+        && isValidVerticalRackSlot(data.slots[2])
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
     function isValidSolarFields(d) {
       return d.get('solarStep', 1) in [1, 2, 3, 4, 5]
         && d.get('solarFrameParts', 0) in [0, 1, 2, 3, 4]
@@ -1099,6 +1171,31 @@ service cloud.firestore {
       allow update: if isValidFarmerKey(farmerKey)
         && isValidFarmerUpdate(incoming(), existing(), farmerKey);
       allow delete: if false;
+
+      // Dedicated 3-rack Vertical Tower allocation subcollection (single document 'slots')
+      match /vertical_racks/{docId} {
+        allow get: if isValidFarmerKey(farmerKey)
+          && docId == 'slots'
+          && exists(/databases/$(database)/documents/farmers/$(farmerKey));
+        allow list: if false;
+        allow create: if isValidFarmerKey(farmerKey)
+          && docId == 'slots'
+          && exists(/databases/$(database)/documents/farmers/$(farmerKey))
+          && isValidVerticalRacksDoc(incoming(), farmerKey)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidFarmerKey(farmerKey)
+          && docId == 'slots'
+          && exists(/databases/$(database)/documents/farmers/$(farmerKey))
+          && isValidVerticalRacksDoc(incoming(), farmerKey)
+          && incoming().farmerKey == existing().farmerKey
+          && (
+            ('createdAt' in existing() && incoming().createdAt == existing().createdAt)
+            || (!('createdAt' in existing()) && incoming().createdAt == request.time)
+          )
+          && incoming().updatedAt == request.time;
+        allow delete: if false;
+      }
     }
 
     // Parent / Sponsor / Teacher / Family profiles keyed by SHA-256(pseudonym + passcode)

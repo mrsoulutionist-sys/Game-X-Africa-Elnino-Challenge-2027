@@ -18,6 +18,15 @@ import {
 } from './sponsorSignage';
 import { createHorizonBackdrop } from './horizonBackdrop';
 import { createWeatherFxSystem } from './weatherFx';
+import type {
+  VerticalRackBuildSessionState,
+  VerticalTowerRackSlot,
+} from './verticalRacks';
+import {
+  createDefaultGardenPods,
+  gardenPodToTierState,
+  type GardenPodSlot,
+} from './bioLabData';
 
 export type RackBuildStep = 1 | 2 | 3 | 4 | 5;
 
@@ -55,6 +64,7 @@ export interface GardenYardHandle {
   group: THREE.Group;
   colliders: AABB[];
   rackAnchor: THREE.Vector3;
+  verticalRackAnchor: THREE.Vector3;
   jojoAnchor: THREE.Vector3;
   weatherAnchor: THREE.Vector3;
   kitchenDoorAnchor: THREE.Vector3;
@@ -68,7 +78,10 @@ export interface GardenYardHandle {
     cutawayMode: boolean,
     resilience?: GardenResilienceState,
     builtRacks?: BuiltRackRecord[],
-    rackBuildSession?: RackBuildSessionState | null
+    rackBuildSession?: RackBuildSessionState | null,
+    verticalRacks?: VerticalTowerRackSlot[],
+    verticalBuildSession?: VerticalRackBuildSessionState | null,
+    gardenPods?: GardenPodSlot[]
   ) => void;
   getRackRaycastTargets: (session: RackBuildSessionState | null) => THREE.Object3D[];
   stepRackManualTool: (
@@ -79,6 +92,15 @@ export interface GardenYardHandle {
     isHolding: boolean
   ) => RackManualToolResult;
   resetRackBuildToolProgress: () => void;
+  getVerticalRackRaycastTargets: (session: VerticalRackBuildSessionState | null) => THREE.Object3D[];
+  stepVerticalRackManualTool: (
+    session: VerticalRackBuildSessionState | null,
+    dt: number,
+    time: number,
+    alignedIndex: number | null,
+    isHolding: boolean
+  ) => RackManualToolResult;
+  resetVerticalRackBuildToolProgress: () => void;
   update: (dt: number, time: number, nowMs: number) => void;
   dispose: () => void;
 }
@@ -932,6 +954,292 @@ export function buildGardenYard(
     rackShavingsGroup.visible = false;
   };
 
+  // --------------------------------------------------------------------------
+  // 5c. Allocated 3-Rack Vertical Tower Space (West Patio Bay x = -3.05, z = 1.03)
+  // --------------------------------------------------------------------------
+  const VERTICAL_SLOT_Z_OFFSETS = [-1.04, 0, 1.04] as const;
+
+  const verticalZoneRoot = new THREE.Group();
+  verticalZoneRoot.position.set(-3.05, 0.03, 1.03);
+  group.add(verticalZoneRoot);
+  colliders.push({ minX: -3.65, maxX: -2.45, minZ: -0.62, maxZ: 2.68 });
+
+  const vDeckMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    roughness: 0.78,
+    metalness: 0.14,
+  });
+  const vDeckRimMat = new THREE.MeshBasicMaterial({
+    color: 0x10b981,
+    transparent: true,
+    opacity: 0.72,
+  });
+  const vBayRingMat = new THREE.MeshBasicMaterial({
+    color: 0x34d399,
+    transparent: true,
+    opacity: 0.56,
+    side: THREE.DoubleSide,
+  });
+  const vTowerGhostMat = new THREE.MeshBasicMaterial({
+    color: 0x34d399,
+    wireframe: true,
+    transparent: true,
+    opacity: 0.34,
+  });
+  const vSignTex = createGardenSignTexture('GARDEN PODS', '3 POD SLOTS · 1-3', '#34d399');
+  const vSignMat = new THREE.MeshBasicMaterial({ map: vSignTex });
+  disposables.push(vDeckMat, vDeckRimMat, vBayRingMat, vTowerGhostMat, vSignTex, vSignMat);
+
+  const vPlatformSlab = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.055, 3.28), vDeckMat);
+  vPlatformSlab.position.set(0, 0.0275, 0);
+  vPlatformSlab.receiveShadow = true;
+  vPlatformSlab.castShadow = true;
+  verticalZoneRoot.add(vPlatformSlab);
+
+  // Subtle emerald perimeter strip along East edge of the 3-rack platform
+  const vEastCurb = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.062, 3.3), vDeckRimMat);
+  vEastCurb.position.set(0.55, 0.031, 0);
+  verticalZoneRoot.add(vEastCurb);
+
+  // Zone Header Post on North end of the West patio pad facing East
+  const vSignPost = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.024, 0.028, 1.24, 10),
+    mats.darkMetalMat
+  );
+  vSignPost.position.set(0.45, 0.62, -1.56);
+  vSignPost.castShadow = true;
+  verticalZoneRoot.add(vSignPost);
+
+  const vSignBoard = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.26, 0.03), mats.cabinetDarkMat);
+  vSignBoard.position.set(0.45, 1.25, -1.56);
+  vSignBoard.rotation.y = Math.PI * 0.5;
+  verticalZoneRoot.add(vSignBoard);
+
+  const vSignFace = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.23), vSignMat);
+  vSignFace.position.set(0.467, 1.25, -1.56);
+  vSignFace.rotation.y = Math.PI * 0.5;
+  verticalZoneRoot.add(vSignFace);
+
+  // Numbered Bay Rings POD 1 / POD 2 / POD 3 on the deck surface
+  VERTICAL_SLOT_Z_OFFSETS.forEach((sz) => {
+    const bayRing = new THREE.Mesh(new THREE.RingGeometry(0.32, 0.36, 28), vBayRingMat);
+    bayRing.rotation.x = -Math.PI * 0.5;
+    bayRing.position.set(0, 0.058, sz);
+    verticalZoneRoot.add(bayRing);
+  });
+
+  const dynamicVerticalGroup = new THREE.Group();
+  verticalZoneRoot.add(dynamicVerticalGroup);
+
+  // In-World 3D Vertical Rack Assembly Overlay (5-step assembly inside selected slot)
+  const verticalBuildOverlayGroup = new THREE.Group();
+  verticalBuildOverlayGroup.visible = false;
+  verticalZoneRoot.add(verticalBuildOverlayGroup);
+
+  const verticalBayTargetGroup = new THREE.Group();
+  verticalBayTargetGroup.rotation.y = Math.PI * 0.5;
+  verticalBuildOverlayGroup.add(verticalBayTargetGroup);
+
+  const verticalSwatchCaddy = new THREE.Group();
+  verticalSwatchCaddy.position.set(0.56, -0.055, 0.16);
+  verticalSwatchCaddy.visible = false;
+  const vCaddyPost = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.028, 0.036, 0.72, 10),
+    mats.darkMetalMat
+  );
+  vCaddyPost.position.y = 0.36;
+  verticalSwatchCaddy.add(vCaddyPost);
+  const vCaddyTray = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.036, 0.26), mats.cabinetDarkMat);
+  vCaddyTray.position.y = 0.73;
+  verticalSwatchCaddy.add(vCaddyTray);
+  const vSwatchBlock = new THREE.Mesh(
+    new THREE.BoxGeometry(0.24, 0.085, 0.16),
+    mats.rackReclaimedPvcMat
+  );
+  vSwatchBlock.position.y = 0.79;
+  vSwatchBlock.rotation.y = 0.3;
+  verticalSwatchCaddy.add(vSwatchBlock);
+  verticalBayTargetGroup.add(verticalSwatchCaddy);
+
+  const makeVerticalBullseye = (
+    outerR: number,
+    innerR: number,
+    hitRadius: number,
+    kind: string,
+    index: number
+  ) => {
+    const tg = new THREE.Group();
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+    });
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+    });
+    disposables.push(ringMat, coreMat);
+    tg.add(new THREE.Mesh(new THREE.RingGeometry(innerR, outerR, 24), ringMat));
+    const core = new THREE.Mesh(new THREE.CircleGeometry(innerR * 0.52, 16), coreMat);
+    core.position.z = 0.002;
+    tg.add(core);
+
+    const hitSphere = new THREE.Mesh(new THREE.SphereGeometry(hitRadius, 10, 8), rackHitboxMat);
+    hitSphere.userData.targetKind = kind;
+    hitSphere.userData.targetIndex = index;
+    tg.add(hitSphere);
+    verticalBayTargetGroup.add(tg);
+    return { group: tg, ringMat, coreMat, hitSphere };
+  };
+
+  // Step 2: 2 Base Anchor Rails (Left -0.26, Right +0.26)
+  const vBaseRailTargets = [-0.26, 0.26].map((bx, idx) => {
+    const t = makeVerticalBullseye(0.08, 0.05, 0.18, 'vrack_base', idx);
+    t.group.position.set(bx, 0.08, 0.26);
+    t.group.rotation.x = -0.18;
+    return t;
+  });
+
+  // Step 3: 2 Rear Spine Upright & Collar Brace Bolts
+  const vCollarBraceTargets = [-0.19, 0.19].map((cx, idx) => {
+    const t = makeVerticalBullseye(0.075, 0.046, 0.18, 'vrack_collar', idx);
+    t.group.position.set(cx, 0.72, 0.12);
+    return t;
+  });
+
+  // Step 4a: 2 Cordless Drill Base Anchor Holes
+  const vDrillTargets = [-0.22, 0.22].map((dx, idx) => {
+    const t = makeVerticalBullseye(0.06, 0.036, 0.15, 'vrack_drill', idx);
+    t.group.position.set(dx, 0.065, 0.27);
+    t.group.rotation.x = -0.35;
+    return t;
+  });
+
+  // Step 4b: 1 Sump Drip Tray Liner Fit Target
+  const vTrayTarget = makeVerticalBullseye(0.105, 0.068, 0.22, 'vrack_tray', 0);
+  vTrayTarget.group.position.set(0, 0.095, 0.22);
+  vTrayTarget.group.rotation.x = -0.28;
+
+  // Step 5: Completed Vertical Rack Placement Halo
+  const vStep5HaloMat = new THREE.MeshBasicMaterial({
+    color: 0x34d399,
+    transparent: true,
+    opacity: 0.72,
+    wireframe: true,
+    side: THREE.DoubleSide,
+  });
+  disposables.push(vStep5HaloMat);
+  const vStep5Halo = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.96, 0.62), vStep5HaloMat);
+  vStep5Halo.position.set(0, 0.48, 0);
+  vStep5Halo.visible = false;
+  verticalBayTargetGroup.add(vStep5Halo);
+
+  // Vertical Rack Animated Tools
+  const vAnimWrench = new THREE.Group();
+  vAnimWrench.visible = false;
+  const vwHandle = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.2, 0.016), mats.chromeMat);
+  vwHandle.position.y = 0.1;
+  vAnimWrench.add(vwHandle);
+  const vwGrip = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.1, 10), mats.drillBodyMat);
+  vwGrip.position.y = 0.17;
+  vAnimWrench.add(vwGrip);
+  const vwHead = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.035, 12), mats.stainlessMat);
+  vwHead.rotation.x = Math.PI * 0.5;
+  vwHead.position.set(0, 0, -0.014);
+  vAnimWrench.add(vwHead);
+  verticalBayTargetGroup.add(vAnimWrench);
+
+  const vAnimDrill = new THREE.Group();
+  vAnimDrill.visible = false;
+  const vrdBody = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.15, 12), mats.drillBodyMat);
+  vrdBody.position.y = 0.15;
+  vAnimDrill.add(vrdBody);
+  const vrdGrip = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.11, 0.044), mats.drillBodyMat);
+  vrdGrip.position.set(-0.064, 0.14, 0);
+  vrdGrip.rotation.z = 0.35;
+  vAnimDrill.add(vrdGrip);
+  const vrdBit = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.02, 0.02, 0.06, 14, 1, true),
+    mats.brassMat
+  );
+  vrdBit.position.y = 0.042;
+  vAnimDrill.add(vrdBit);
+  vAnimDrill.rotation.x = 0.32;
+  verticalBayTargetGroup.add(vAnimDrill);
+
+  const vAnimTrayRoll = new THREE.Group();
+  vAnimTrayRoll.visible = false;
+  const vRollCyl = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.036, 0.036, 0.22, 14),
+    mats.rackLinerMat
+  );
+  vRollCyl.rotation.x = Math.PI * 0.5;
+  vAnimTrayRoll.add(vRollCyl);
+  verticalBayTargetGroup.add(vAnimTrayRoll);
+
+  const vShavingsGroup = new THREE.Group();
+  vShavingsGroup.visible = false;
+  verticalBayTargetGroup.add(vShavingsGroup);
+  const vShavingParticles: Array<{ mesh: THREE.Mesh; vx: number; vy: number; vz: number }> = [];
+  for (let i = 0; i < 12; i++) {
+    const chip = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.006, 0.008), mats.brassMat);
+    vShavingsGroup.add(chip);
+    vShavingParticles.push({
+      mesh: chip,
+      vx: ((i % 4) - 1.5) * 0.16,
+      vy: 0.3 + (i % 3) * 0.14,
+      vz: (((i * 3) % 4) - 1.5) * 0.16,
+    });
+  }
+
+  let vBaseRailHoldProgress = [0, 0];
+  let vCollarBraceHoldProgress = [0, 0];
+  let vDrillHoldProgress = [0, 0];
+  let vTrayHoldProgress = 0;
+
+  const resetVerticalRackBuildToolProgress = () => {
+    vBaseRailHoldProgress = [0, 0];
+    vCollarBraceHoldProgress = [0, 0];
+    vDrillHoldProgress = [0, 0];
+    vTrayHoldProgress = 0;
+    vAnimWrench.visible = false;
+    vAnimDrill.visible = false;
+    vAnimTrayRoll.visible = false;
+    vShavingsGroup.visible = false;
+  };
+
+  interface VerticalTowerRuntimeVisual {
+    slot: VerticalTowerRackSlot;
+    pod: GardenPodSlot | null;
+    waterGroup: THREE.Group;
+    sprouts: THREE.Group[];
+    pulses: THREE.Mesh[];
+    harvestRing: THREE.Mesh;
+    alertRing?: THREE.Mesh;
+  }
+
+  let verticalTowerVisuals: VerticalTowerRuntimeVisual[] = [];
+  let dynamicVerticalDisposables: Array<{ dispose: () => void }> = [];
+  let cachedVerticalSig = '';
+
+  const clearDynamicVerticalRacks = () => {
+    while (dynamicVerticalGroup.children.length > 0) {
+      const child = dynamicVerticalGroup.children[0];
+      dynamicVerticalGroup.remove(child);
+      child.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+        }
+      });
+    }
+    dynamicVerticalDisposables.forEach((d) => d.dispose());
+    dynamicVerticalDisposables = [];
+    verticalTowerVisuals = [];
+  };
+
   interface TierRuntimeVisual {
     tier: TierSaveState;
     waterGroup: THREE.Group;
@@ -985,7 +1293,10 @@ export function buildGardenYard(
     cutawayMode: boolean,
     resilience?: GardenResilienceState,
     builtRacks?: BuiltRackRecord[],
-    rackBuildSession?: RackBuildSessionState | null
+    rackBuildSession?: RackBuildSessionState | null,
+    verticalRacks?: VerticalTowerRackSlot[],
+    verticalBuildSession?: VerticalRackBuildSessionState | null,
+    gardenPods?: GardenPodSlot[]
   ) => {
     const clampedSize = Math.max(1, Math.min(6, rackSize));
     const jojoInstalled = resilience?.jojoInstalled ?? false;
@@ -1436,6 +1747,643 @@ export function buildGardenYard(
         harvestRing,
       });
     }
+
+    // --------------------------------------------------------------------------
+    // Rebuild 3-Slot Garden Pods on West Patio Pad (Vertical Upright & Horizontal Aeroponic)
+    // --------------------------------------------------------------------------
+    const safeVerticalSlots: VerticalTowerRackSlot[] = [0, 1, 2].map((idx) => {
+      const found = verticalRacks?.find((s) => s.slotIndex === idx);
+      return (
+        found ?? {
+          slotIndex: idx as 0 | 1 | 2,
+          built: false,
+          materialId: 'reclaimed_pvc',
+          isRecyclable: true,
+          builderName: 'Farmer',
+          builtAtMs: 0,
+          quickBuilt: false,
+          towerInstalled: false,
+          cropId: null,
+          plantedAtMs: null,
+          wateredAtMs: null,
+          waterDurationHours: 84,
+          harvested: false,
+        }
+      );
+    });
+
+    const safeGardenPods: GardenPodSlot[] =
+      gardenPods && gardenPods.length === 3 ? gardenPods : createDefaultGardenPods();
+
+    const vActiveIdx = verticalBuildSession?.activeSlotIndex ?? null;
+    if (vActiveIdx !== null && vActiveIdx >= 0 && vActiveIdx < 3 && verticalBuildSession) {
+      verticalBuildOverlayGroup.visible = true;
+      verticalBayTargetGroup.position.set(0, 0.055, VERTICAL_SLOT_Z_OFFSETS[vActiveIdx]);
+
+      verticalSwatchCaddy.visible = verticalBuildSession.step === 1;
+      vSwatchBlock.material = resolveRackFrameMat(
+        verticalBuildSession.materialId
+      ) as THREE.MeshStandardMaterial;
+
+      const vs = verticalBuildSession.step;
+      vBaseRailTargets.forEach((t, idx) => {
+        t.group.visible = vs === 2 && !verticalBuildSession.baseRailsDone[idx];
+      });
+      vCollarBraceTargets.forEach((t, idx) => {
+        t.group.visible = vs === 3 && !verticalBuildSession.collarBracesDone[idx];
+      });
+      const vDrillsDone = verticalBuildSession.anchorsDone.every(Boolean);
+      vDrillTargets.forEach((t, idx) => {
+        t.group.visible = vs === 4 && !verticalBuildSession.anchorsDone[idx];
+      });
+      vTrayTarget.group.visible = vs === 4 && vDrillsDone && !verticalBuildSession.trayDone;
+      vStep5Halo.visible = vs === 5;
+    } else {
+      verticalBuildOverlayGroup.visible = false;
+      verticalSwatchCaddy.visible = false;
+      vStep5Halo.visible = false;
+    }
+
+    const vSig = JSON.stringify({
+      cutawayMode,
+      pods: safeGardenPods.map((p) => ({
+        i: p.podIndex,
+        st: p.structureType,
+        c: p.cropId,
+        w: p.wateredAtMs !== null,
+        a: p.activeAlert?.alertType ?? null,
+      })),
+      slots: safeVerticalSlots.map((s) => ({
+        i: s.slotIndex,
+        b: s.built,
+        m: s.materialId,
+        t: s.towerInstalled,
+        c: s.cropId,
+        w: s.wateredAtMs !== null,
+      })),
+      vSession:
+        vActiveIdx !== null && verticalBuildSession
+          ? {
+              i: vActiveIdx,
+              s: verticalBuildSession.step,
+              m: verticalBuildSession.materialId,
+              br: verticalBuildSession.baseRailsDone,
+              cb: verticalBuildSession.collarBracesDone,
+              ad: verticalBuildSession.anchorsDone,
+              tr: verticalBuildSession.trayDone,
+            }
+          : null,
+    });
+
+    if (vSig === cachedVerticalSig) {
+      safeVerticalSlots.forEach((slot, idx) => {
+        const pod = safeGardenPods[idx] ?? null;
+        const match = verticalTowerVisuals.find((tv) => tv.slot.slotIndex === slot.slotIndex);
+        if (match) {
+          match.slot = slot;
+          match.pod = pod;
+        } else if (verticalTowerVisuals[idx]) {
+          verticalTowerVisuals[idx].slot = slot;
+          verticalTowerVisuals[idx].pod = pod;
+        }
+      });
+    } else {
+      cachedVerticalSig = vSig;
+      clearDynamicVerticalRacks();
+
+      safeVerticalSlots.forEach((slot, sIdx) => {
+        const pod = safeGardenPods[sIdx];
+        const podStruct = pod?.structureType ?? null;
+        const bayGroup = new THREE.Group();
+        bayGroup.position.set(0, 0.055, VERTICAL_SLOT_Z_OFFSETS[sIdx]);
+        bayGroup.rotation.y = Math.PI * 0.5;
+        dynamicVerticalGroup.add(bayGroup);
+
+        // Dynamic Pod Badge Plaque on East edge of bay
+        const badgeTitle = `POD ${sIdx + 1}`;
+        const badgeSub =
+          podStruct === 'vertical'
+            ? 'VERTICAL UPRIGHT'
+            : podStruct === 'horizontal'
+              ? 'HORIZONTAL AEROPONIC'
+              : 'OPEN POD SLOT';
+        const badgeColor = pod?.activeAlert
+          ? '#fbbf24'
+          : podStruct === 'horizontal'
+            ? '#38bdf8'
+            : '#6ee7b7';
+        const badgeTex = createGardenSignTexture(badgeTitle, badgeSub, badgeColor);
+        const badgeMat = new THREE.MeshBasicMaterial({ map: badgeTex });
+        dynamicVerticalDisposables.push(badgeTex, badgeMat);
+        const badgeMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.46, 0.14), badgeMat);
+        badgeMesh.rotation.x = -Math.PI * 0.5;
+        badgeMesh.position.set(0, 0.008, 0.43);
+        bayGroup.add(badgeMesh);
+
+        // Alert warning halo ring if Pod has active Bio Lab crisis alert
+        let alertRing: THREE.Mesh | undefined;
+        if (pod?.activeAlert) {
+          const alertRingMat = new THREE.MeshBasicMaterial({
+            color: 0xf59e0b,
+            transparent: true,
+            opacity: 0.9,
+            side: THREE.DoubleSide,
+          });
+          dynamicVerticalDisposables.push(alertRingMat);
+          alertRing = new THREE.Mesh(new THREE.RingGeometry(0.36, 0.43, 28), alertRingMat);
+          alertRing.rotation.x = -Math.PI * 0.5;
+          alertRing.position.set(0, 0.012, 0);
+          bayGroup.add(alertRing);
+        }
+
+        // Case A: Pod has a Horizontal Aeroponic build assigned from Kitchen!
+        if (podStruct === 'horizontal' && !(vActiveIdx === slot.slotIndex && verticalBuildSession)) {
+          const hFrameMat = mats.rackReclaimedPvcMat;
+          // Compact A-frame stand
+          [-0.36, 0.36].forEach((hx) => {
+            const legF = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.48, 0.04), hFrameMat);
+            legF.position.set(hx, 0.24, 0.12);
+            legF.rotation.x = -0.22;
+            legF.castShadow = true;
+            bayGroup.add(legF);
+
+            const legB = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.48, 0.04), hFrameMat);
+            legB.position.set(hx, 0.24, -0.12);
+            legB.rotation.x = 0.22;
+            legB.castShadow = true;
+            bayGroup.add(legB);
+
+            const footBar = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.03, 0.4), hFrameMat);
+            footBar.position.set(hx, 0.015, 0);
+            bayGroup.add(footBar);
+          });
+
+          const crossBar = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.035, 0.04), hFrameMat);
+          crossBar.position.set(0, 0.42, 0);
+          bayGroup.add(crossBar);
+
+          // Horizontal PVC Pipe Manifold (scaled neatly to fit the 1m Pod Bay)
+          const hPipeGroup = new THREE.Group();
+          hPipeGroup.position.set(0, 0.48, 0);
+          bayGroup.add(hPipeGroup);
+
+          const shellMat = cutawayMode ? mats.pvcXrayMat : mats.pvcMat;
+          const hPipeBody = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.052, 0.052, 0.84, 20, 1, true, 0.62, Math.PI * 2 - 1.24),
+            shellMat
+          );
+          hPipeBody.rotation.z = -Math.PI * 0.5;
+          hPipeBody.castShadow = true;
+          hPipeGroup.add(hPipeBody);
+
+          const hWindowPane = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.053, 0.053, 0.8, 14, 1, true, -0.62, 1.24),
+            mats.pvcAcrylicWindowMat
+          );
+          hWindowPane.rotation.z = -Math.PI * 0.5;
+          hPipeGroup.add(hWindowPane);
+
+          const hElbow = new THREE.Mesh(
+            new THREE.TorusGeometry(0.052, 0.053, 10, 14, Math.PI * 0.5),
+            shellMat
+          );
+          hElbow.position.set(-0.42, 0.052, 0);
+          hElbow.rotation.z = Math.PI;
+          hPipeGroup.add(hElbow);
+
+          const hFunnel = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.056, 0.034, 0.065, 14, 1, true),
+            mats.pvcMat
+          );
+          hFunnel.position.set(-0.472, 0.115, 0);
+          hPipeGroup.add(hFunnel);
+
+          const hCap = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.056, 0.056, 0.04, 16),
+            shellMat
+          );
+          hCap.rotation.z = Math.PI * 0.5;
+          hCap.position.set(0.43, 0, 0);
+          hPipeGroup.add(hCap);
+
+          const hWaterGroup = new THREE.Group();
+          hWaterGroup.position.set(0, -0.044, 0);
+          const hWaterBar = new THREE.Mesh(
+            new THREE.BoxGeometry(0.82, 0.04, 0.075),
+            mats.waterMat
+          );
+          hWaterBar.position.y = 0.02;
+          hWaterGroup.add(hWaterBar);
+          hWaterGroup.visible = pod.wateredAtMs !== null;
+          hPipeGroup.add(hWaterGroup);
+
+          const hHarvestRing = new THREE.Mesh(
+            new THREE.RingGeometry(0.34, 0.38, 24),
+            harvestRingMat
+          );
+          hHarvestRing.rotation.x = -Math.PI * 0.5;
+          hHarvestRing.position.y = 0.08;
+          hHarvestRing.visible = false;
+          hPipeGroup.add(hHarvestRing);
+
+          const hCropDef = getCropById(pod.cropId);
+          const hSprouts: THREE.Group[] = [];
+          const hPulses: THREE.Mesh[] = [];
+          [-0.28, -0.09, 0.09, 0.28].forEach((px) => {
+            const cupGroup = new THREE.Group();
+            cupGroup.position.set(px, 0.052, 0);
+            const cup = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.03, 0.022, 0.04, 12),
+              mats.netCupMat
+            );
+            cup.position.y = -0.014;
+            cupGroup.add(cup);
+
+            const wick = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.005, 0.005, 0.078, 8),
+              pod.wateredAtMs !== null ? mats.wickWetMat : mats.wickDryMat
+            );
+            wick.position.y = -0.055;
+            cupGroup.add(wick);
+
+            const pulse = new THREE.Mesh(
+              new THREE.SphereGeometry(0.008, 8, 6),
+              mats.waterStreamMat
+            );
+            pulse.position.y = -0.082;
+            pulse.visible = pod.wateredAtMs !== null;
+            cupGroup.add(pulse);
+            hPulses.push(pulse);
+
+            const sponge = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.028, 0.024, 0.016, 12),
+              pod.wateredAtMs !== null ? mats.substrateWetMat : mats.substrateDryMat
+            );
+            sponge.position.y = 0.002;
+            cupGroup.add(sponge);
+
+            if (hCropDef) {
+              const sprout = createPlantCanopyMesh(
+                hCropDef.canopyStyle,
+                hCropDef.leafColorHex,
+                hCropDef.accentColorHex,
+                mats.stemMat,
+                dynamicVerticalDisposables
+              );
+              sprout.position.y = 0.01;
+              sprout.scale.set(0.06, 0.06, 0.06);
+              cupGroup.add(sprout);
+              hSprouts.push(sprout);
+            }
+            hPipeGroup.add(cupGroup);
+          });
+
+          verticalTowerVisuals.push({
+            slot: {
+              ...slot,
+              built: true,
+              towerInstalled: true,
+              cropId: pod.cropId,
+              plantedAtMs: pod.plantedAtMs,
+              wateredAtMs: pod.wateredAtMs,
+            },
+            pod,
+            waterGroup: hWaterGroup,
+            sprouts: hSprouts,
+            pulses: hPulses,
+            harvestRing: hHarvestRing,
+            alertRing,
+          });
+          return;
+        }
+
+        const effectiveVerticalBuilt = slot.built || podStruct === 'vertical';
+        const effectiveTowerInstalled = slot.towerInstalled || podStruct === 'vertical';
+        const effectiveCropId = podStruct === 'vertical' ? pod.cropId : slot.cropId;
+        const effectiveWateredAt = podStruct === 'vertical' ? pod.wateredAtMs : slot.wateredAtMs;
+
+        const isBuilt = effectiveVerticalBuilt;
+        const isAssembling = vActiveIdx === slot.slotIndex && Boolean(verticalBuildSession);
+        const frameMat = isBuilt
+          ? resolveRackFrameMat(slot.materialId)
+          : isAssembling && verticalBuildSession
+            ? resolveRackFrameMat(verticalBuildSession.materialId)
+            : mats.rackUnbuiltGhostMat;
+
+        // 1. Base Anchor Rails (Left/Right + Front/Back Cross Bars + 4 Corner Leveling Feet)
+        [-0.25, 0.25].forEach((rx, rIdx) => {
+          const railSolid =
+            isBuilt ||
+            (isAssembling &&
+              verticalBuildSession !== null &&
+              verticalBuildSession !== undefined &&
+              (verticalBuildSession.step > 2 ||
+                (verticalBuildSession.step === 2 && verticalBuildSession.baseRailsDone[rIdx])));
+          const sideRail = new THREE.Mesh(
+            new THREE.BoxGeometry(0.048, 0.044, 0.54),
+            railSolid ? frameMat : mats.rackUnbuiltGhostMat
+          );
+          sideRail.position.set(rx, 0.032, 0);
+          sideRail.castShadow = railSolid;
+          bayGroup.add(sideRail);
+
+          [-0.23, 0.23].forEach((fz) => {
+            const foot = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.022, 0.026, 0.024, 10),
+              railSolid ? mats.stainlessMat : mats.rackUnbuiltGhostMat
+            );
+            foot.position.set(rx, 0.012, fz);
+            bayGroup.add(foot);
+          });
+        });
+
+        const crossSolid =
+          isBuilt ||
+          (isAssembling &&
+            verticalBuildSession !== null &&
+            verticalBuildSession !== undefined &&
+            (verticalBuildSession.step > 2 ||
+              verticalBuildSession.baseRailsDone.some(Boolean)));
+        [-0.25, 0.25].forEach((cz) => {
+          const crossBar = new THREE.Mesh(
+            new THREE.BoxGeometry(0.46, 0.036, 0.044),
+            crossSolid ? frameMat : mats.rackUnbuiltGhostMat
+          );
+          crossBar.position.set(0, 0.03, cz);
+          bayGroup.add(crossBar);
+        });
+
+        // 2. Twin Rear Upright Spine Posts + Stabilizer Collar Bracket
+        [-0.18, 0.18].forEach((px, pIdx) => {
+          const postSolid =
+            isBuilt ||
+            (isAssembling &&
+              verticalBuildSession !== null &&
+              verticalBuildSession !== undefined &&
+              (verticalBuildSession.step > 3 ||
+                (verticalBuildSession.step === 3 && verticalBuildSession.collarBracesDone[pIdx])));
+          const post = new THREE.Mesh(
+            new THREE.BoxGeometry(0.046, 0.86, 0.046),
+            postSolid ? frameMat : mats.rackUnbuiltGhostMat
+          );
+          post.position.set(px, 0.45, -0.23);
+          post.castShadow = postSolid;
+          bayGroup.add(post);
+        });
+
+        const collarSolid =
+          isBuilt ||
+          (isAssembling &&
+            verticalBuildSession !== null &&
+            verticalBuildSession !== undefined &&
+            (verticalBuildSession.step > 3 ||
+              verticalBuildSession.collarBracesDone.every(Boolean)));
+        const collarMat = collarSolid ? frameMat : mats.rackUnbuiltGhostMat;
+        const braceArm = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.038, 0.04), collarMat);
+        braceArm.position.set(0, 0.72, -0.21);
+        bayGroup.add(braceArm);
+
+        const collarNeck = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.036, 0.21), collarMat);
+        collarNeck.position.set(0, 0.72, -0.105);
+        bayGroup.add(collarNeck);
+
+        const stabilizerRing = new THREE.Mesh(
+          new THREE.TorusGeometry(0.098, 0.014, 10, 22),
+          collarSolid ? mats.stainlessMat : mats.rackUnbuiltGhostMat
+        );
+        stabilizerRing.rotation.x = Math.PI * 0.5;
+        stabilizerRing.position.set(0, 0.72, 0);
+        bayGroup.add(stabilizerRing);
+
+        // 3. Drilled Anchor Plates & Waterproof Sump Drip Tray
+        const anchorDoneCount =
+          verticalBuildSession?.anchorsDone.filter(Boolean).length ?? 0;
+        if (
+          isBuilt ||
+          (isAssembling &&
+            verticalBuildSession &&
+            verticalBuildSession.step >= 4 &&
+            anchorDoneCount > 0)
+        ) {
+          [-0.22, 0.22].forEach((ax, aIdx) => {
+            if (isBuilt || verticalBuildSession?.anchorsDone[aIdx]) {
+              const plate = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.026, 0.026, 0.012, 12),
+                mats.brassMat
+              );
+              plate.position.set(ax, 0.058, 0.25);
+              bayGroup.add(plate);
+            }
+          });
+        }
+
+        const traySolid =
+          isBuilt ||
+          (isAssembling &&
+            verticalBuildSession !== null &&
+            verticalBuildSession !== undefined &&
+            (verticalBuildSession.step === 5 || verticalBuildSession.trayDone));
+        if (traySolid) {
+          const sumpTray = new THREE.Mesh(
+            new THREE.BoxGeometry(0.44, 0.014, 0.44),
+            mats.rackLinerMat
+          );
+          sumpTray.position.set(0, 0.038, 0);
+          sumpTray.receiveShadow = true;
+          bayGroup.add(sumpTray);
+        }
+
+        if (!isBuilt) {
+          return;
+        }
+
+        // Built rack without a placed vertical tower yet -> glowing ghost outline
+        if (!effectiveTowerInstalled) {
+          const ghostDrum = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.2, 0.2, 0.28, 16),
+            vTowerGhostMat
+          );
+          ghostDrum.position.set(0, 0.19, 0);
+          bayGroup.add(ghostDrum);
+
+          const ghostCol = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.085, 0.085, 0.72, 14),
+            vTowerGhostMat
+          );
+          ghostCol.position.set(0, 0.7, 0);
+          bayGroup.add(ghostCol);
+          return;
+        }
+
+        // 4. Placed Vertical Hydroponic Tower (matches Room 1 Option 1 vertical tower!)
+        const towerGroup = new THREE.Group();
+        towerGroup.position.set(0, 0.046, 0);
+        bayGroup.add(towerGroup);
+
+        const drumShellMat = cutawayMode ? mats.pvcXrayMat : mats.darkMetalMat;
+        const drum = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.205, 0.195, 0.29, 24, 1, cutawayMode),
+          drumShellMat
+        );
+        drum.position.y = 0.145;
+        drum.castShadow = true;
+        towerGroup.add(drum);
+
+        // Internal reservoir water pool
+        const waterGroup = new THREE.Group();
+        waterGroup.position.y = 0.025;
+        const waterPool = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.184, 0.176, 0.22, 20),
+          mats.waterMat
+        );
+        waterPool.position.y = 0.11;
+        waterGroup.add(waterPool);
+        waterGroup.visible = effectiveWateredAt !== null;
+        towerGroup.add(waterGroup);
+
+        // Internal submersible pump + riser pipe inside drum
+        const pumpBody = new THREE.Mesh(
+          new THREE.BoxGeometry(0.085, 0.075, 0.075),
+          mats.pvcMat
+        );
+        pumpBody.position.set(0, 0.055, 0);
+        towerGroup.add(pumpBody);
+
+        const riserPipe = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.012, 0.012, 0.85, 10),
+          mats.stainlessMat
+        );
+        riserPipe.position.y = 0.56;
+        towerGroup.add(riserPipe);
+
+        // White reservoir lid deck + central mounting collar
+        const lid = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.215, 0.215, 0.024, 24),
+          mats.pvcMat
+        );
+        lid.position.y = 0.295;
+        lid.castShadow = true;
+        towerGroup.add(lid);
+
+        const lidCollar = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.105, 0.112, 0.045, 20),
+          mats.pvcMat
+        );
+        lidCollar.position.y = 0.325;
+        towerGroup.add(lidCollar);
+
+        // Upright main white PVC column (Cutaway X-ray exposes internal riser + trickle water!)
+        const colMat = cutawayMode ? mats.pvcXrayMat : mats.pvcMat;
+        const column = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.088, 0.088, 0.78, 22, 1, cutawayMode),
+          colMat
+        );
+        column.position.y = 0.725;
+        column.castShadow = true;
+        towerGroup.add(column);
+
+        // Stacked modular seam rings + top water distributor funnel cap
+        [0.44, 0.62, 0.8, 0.98].forEach((sy) => {
+          const seam = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.094, 0.094, 0.016, 22),
+            mats.pvcMat
+          );
+          seam.position.y = sy;
+          towerGroup.add(seam);
+        });
+
+        const topCap = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.106, 0.092, 0.05, 20),
+          mats.pvcMat
+        );
+        topCap.position.y = 1.135;
+        towerGroup.add(topCap);
+
+        // Harvest-ready glowing golden crown ring
+        const harvestRing = new THREE.Mesh(
+          new THREE.RingGeometry(0.115, 0.148, 24),
+          harvestRingMat
+        );
+        harvestRing.rotation.x = -Math.PI * 0.5;
+        harvestRing.position.y = 1.21;
+        harvestRing.visible = false;
+        towerGroup.add(harvestRing);
+
+        // Cascading internal trickle droplets
+        const pulses: THREE.Mesh[] = [];
+        [0.52, 0.68, 0.84, 1.0].forEach((_, pIdx) => {
+          const droplet = new THREE.Mesh(
+            new THREE.SphereGeometry(0.012, 8, 6),
+            mats.waterStreamMat
+          );
+          const ang = pIdx * (Math.PI * 0.5);
+          droplet.position.set(Math.cos(ang) * 0.036, 0.9, Math.sin(ang) * 0.036);
+          droplet.visible = effectiveWateredAt !== null;
+          towerGroup.add(droplet);
+          pulses.push(droplet);
+        });
+
+        // 4 Staggered Angled Planting Cups + Sponges + Seeds + Living Crops
+        const cropDef = getCropById(effectiveCropId);
+        const sprouts: THREE.Group[] = [];
+        const PORT_SPECS = [
+          { y: 0.48, angle: -0.46 },
+          { y: 0.65, angle: 0.46 },
+          { y: 0.82, angle: -0.24 },
+          { y: 0.99, angle: 0.24 },
+        ];
+
+        PORT_SPECS.forEach((spec) => {
+          const pocketPivot = new THREE.Group();
+          pocketPivot.position.y = spec.y;
+          pocketPivot.rotation.y = spec.angle;
+          towerGroup.add(pocketPivot);
+
+          const portMount = new THREE.Group();
+          portMount.position.set(0, 0, 0.086);
+          portMount.rotation.x = 0.56;
+          pocketPivot.add(portMount);
+
+          const cup = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.036, 0.025, 0.056, 14),
+            mats.pvcMat
+          );
+          cup.position.y = 0.01;
+          portMount.add(cup);
+
+          const sponge = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.031, 0.024, 0.024, 12),
+            effectiveWateredAt !== null ? mats.substrateWetMat : mats.substrateDryMat
+          );
+          sponge.position.y = 0.031;
+          portMount.add(sponge);
+
+          if (cropDef) {
+            const canopy = createPlantCanopyMesh(
+              cropDef.canopyStyle,
+              cropDef.leafColorHex,
+              cropDef.accentColorHex,
+              mats.stemMat,
+              dynamicVerticalDisposables
+            );
+            canopy.position.y = 0.044;
+            canopy.scale.set(0.08, 0.08, 0.08);
+            portMount.add(canopy);
+            sprouts.push(canopy);
+          }
+        });
+
+        verticalTowerVisuals.push({
+          slot,
+          pod: pod ?? null,
+          waterGroup,
+          sprouts,
+          pulses,
+          harvestRing,
+          alertRing,
+        });
+      });
+    }
   };
 
   const getRackRaycastTargets = (session: RackBuildSessionState | null): THREE.Object3D[] => {
@@ -1691,6 +2639,283 @@ export function buildGardenYard(
     };
   };
 
+  const getVerticalRackRaycastTargets = (
+    session: VerticalRackBuildSessionState | null
+  ): THREE.Object3D[] => {
+    if (!session || session.activeSlotIndex === null) return [];
+    if (session.step === 2) {
+      return vBaseRailTargets
+        .filter((_, idx) => !session.baseRailsDone[idx])
+        .map((t) => t.hitSphere);
+    }
+    if (session.step === 3) {
+      return vCollarBraceTargets
+        .filter((_, idx) => !session.collarBracesDone[idx])
+        .map((t) => t.hitSphere);
+    }
+    if (session.step === 4) {
+      const anyHoleLeft = session.anchorsDone.some((d) => !d);
+      if (anyHoleLeft) {
+        return vDrillTargets
+          .filter((_, idx) => !session.anchorsDone[idx])
+          .map((t) => t.hitSphere);
+      }
+      if (!session.trayDone) {
+        return [vTrayTarget.hitSphere];
+      }
+    }
+    return [];
+  };
+
+  const stepVerticalRackManualTool = (
+    session: VerticalRackBuildSessionState | null,
+    dt: number,
+    time: number,
+    alignedIndex: number | null,
+    isHolding: boolean
+  ): RackManualToolResult => {
+    vAnimWrench.visible = false;
+    vAnimDrill.visible = false;
+    vAnimTrayRoll.visible = false;
+    vShavingsGroup.visible = false;
+
+    if (!session || session.activeSlotIndex === null) {
+      return {
+        stepDone: false,
+        subProgress: 0,
+        completedCount: 0,
+        totalCount: 0,
+        subActionLabel: 'Build Vertical Rack',
+      };
+    }
+
+    const pulseBullseye = (
+      ringMat: THREE.MeshBasicMaterial,
+      coreMat: THREE.MeshBasicMaterial,
+      isAligned: boolean,
+      phaseOffset: number
+    ) => {
+      if (isAligned) {
+        ringMat.color.setHex(0x34d399);
+        ringMat.opacity = 1.0;
+        coreMat.color.setHex(0x6ee7b7);
+        coreMat.opacity = 0.95;
+      } else {
+        const pulse = 0.72 + Math.sin(time * 4.5 + phaseOffset) * 0.22;
+        ringMat.color.setHex(0xfbbf24);
+        ringMat.opacity = pulse;
+        coreMat.color.setHex(0xfef08a);
+        coreMat.opacity = pulse * 0.85;
+      }
+    };
+
+    // Step 2: 2 Base Anchor Rails
+    if (session.step === 2) {
+      vBaseRailTargets.forEach((t, idx) => {
+        pulseBullseye(t.ringMat, t.coreMat, alignedIndex === idx && !session.baseRailsDone[idx], idx);
+      });
+
+      const activeIdx =
+        alignedIndex !== null &&
+        alignedIndex >= 0 &&
+        alignedIndex < 2 &&
+        !session.baseRailsDone[alignedIndex]
+          ? alignedIndex
+          : null;
+
+      let justCompleted = false;
+      if (activeIdx !== null) {
+        const bx = activeIdx === 0 ? -0.26 : 0.26;
+        vAnimWrench.visible = true;
+        vAnimWrench.position.set(bx, 0.08, 0.3);
+        vAnimWrench.rotation.z = isHolding ? Math.sin(time * 18) * 0.42 : 0.25;
+
+        if (isHolding) {
+          vShavingsGroup.visible = true;
+          vShavingsGroup.position.set(bx, 0.08, 0.25);
+          vShavingParticles.forEach((p, idx) => {
+            const lt = (time * 2.0 + idx * 0.04) % 0.4;
+            p.mesh.position.set(p.vx * lt, p.vy * lt * 0.7 - 1.2 * lt * lt, p.vz * lt);
+          });
+          workshopAudio.playSawStroke();
+
+          vBaseRailHoldProgress[activeIdx] = Math.min(1, vBaseRailHoldProgress[activeIdx] + dt / 0.65);
+          if (vBaseRailHoldProgress[activeIdx] >= 1) {
+            session.baseRailsDone[activeIdx] = true;
+            justCompleted = true;
+            workshopAudio.playSnapComplete();
+          }
+        }
+      }
+
+      const completedCount = session.baseRailsDone.filter(Boolean).length;
+      return {
+        stepDone: completedCount === 2,
+        subProgress: activeIdx !== null ? vBaseRailHoldProgress[activeIdx] : 0,
+        completedCount,
+        totalCount: 2,
+        subActionLabel: 'Hold: Bolt Base Rail',
+        justCompletedSubTarget: justCompleted,
+      };
+    }
+
+    // Step 3: 2 Upright Spine & Collar Stabilizer Braces
+    if (session.step === 3) {
+      vCollarBraceTargets.forEach((t, idx) => {
+        pulseBullseye(
+          t.ringMat,
+          t.coreMat,
+          alignedIndex === idx && !session.collarBracesDone[idx],
+          idx
+        );
+      });
+
+      const activeIdx =
+        alignedIndex !== null &&
+        alignedIndex >= 0 &&
+        alignedIndex < 2 &&
+        !session.collarBracesDone[alignedIndex]
+          ? alignedIndex
+          : null;
+
+      let justCompleted = false;
+      if (activeIdx !== null) {
+        const cx = activeIdx === 0 ? -0.19 : 0.19;
+        vAnimWrench.visible = true;
+        vAnimWrench.position.set(cx, 0.72, 0.16);
+        vAnimWrench.rotation.z = isHolding ? Math.sin(time * 20) * 0.45 : -0.25;
+
+        if (isHolding) {
+          vShavingsGroup.visible = true;
+          vShavingsGroup.position.set(cx, 0.72, 0.12);
+          vShavingParticles.forEach((p, idx) => {
+            const lt = (time * 2.0 + idx * 0.04) % 0.4;
+            p.mesh.position.set(p.vx * lt, p.vy * lt * 0.7 - 1.2 * lt * lt, p.vz * lt);
+          });
+          workshopAudio.playSawStroke();
+
+          vCollarBraceHoldProgress[activeIdx] = Math.min(
+            1,
+            vCollarBraceHoldProgress[activeIdx] + dt / 0.6
+          );
+          if (vCollarBraceHoldProgress[activeIdx] >= 1) {
+            session.collarBracesDone[activeIdx] = true;
+            justCompleted = true;
+            workshopAudio.playSnapComplete();
+          }
+        }
+      }
+
+      const completedCount = session.collarBracesDone.filter(Boolean).length;
+      return {
+        stepDone: completedCount === 2,
+        subProgress: activeIdx !== null ? vCollarBraceHoldProgress[activeIdx] : 0,
+        completedCount,
+        totalCount: 2,
+        subActionLabel: 'Hold: Lock Collar Brace',
+        justCompletedSubTarget: justCompleted,
+      };
+    }
+
+    // Step 4: 2 Base Anchor Drill Holes + 1 Sump Drip Tray
+    if (session.step === 4) {
+      const allAnchorsDone = session.anchorsDone.every(Boolean);
+
+      if (!allAnchorsDone) {
+        vDrillTargets.forEach((t, idx) => {
+          pulseBullseye(t.ringMat, t.coreMat, alignedIndex === idx && !session.anchorsDone[idx], idx);
+        });
+
+        const activeIdx =
+          alignedIndex !== null &&
+          alignedIndex >= 0 &&
+          alignedIndex < 2 &&
+          !session.anchorsDone[alignedIndex]
+            ? alignedIndex
+            : null;
+
+        let justCompleted = false;
+        if (activeIdx !== null) {
+          const dx = activeIdx === 0 ? -0.22 : 0.22;
+          vAnimDrill.visible = true;
+          const plunge = isHolding ? 0.015 + vDrillHoldProgress[activeIdx] * 0.04 : 0;
+          vAnimDrill.position.set(dx, 0.12 - plunge, 0.29);
+
+          if (isHolding) {
+            vrdBit.rotation.y += dt * 34;
+            vShavingsGroup.visible = true;
+            vShavingsGroup.position.set(dx, 0.06, 0.25);
+            vShavingParticles.forEach((p, idx) => {
+              const lt = (time * 2.2 + idx * 0.05) % 0.45;
+              p.mesh.position.set(p.vx * lt, p.vy * lt * 0.7 - 1.2 * lt * lt, p.vz * lt);
+            });
+            workshopAudio.playDrillPulse();
+
+            vDrillHoldProgress[activeIdx] = Math.min(1, vDrillHoldProgress[activeIdx] + dt / 0.65);
+            if (vDrillHoldProgress[activeIdx] >= 1) {
+              session.anchorsDone[activeIdx] = true;
+              justCompleted = true;
+              workshopAudio.playSnapComplete();
+            }
+          }
+        }
+
+        const drilledCount = session.anchorsDone.filter(Boolean).length;
+        return {
+          stepDone: false,
+          subProgress: activeIdx !== null ? vDrillHoldProgress[activeIdx] : 0,
+          completedCount: drilledCount,
+          totalCount: 2,
+          subActionLabel: 'Hold: Drill Base Anchor',
+          justCompletedSubTarget: justCompleted,
+        };
+      }
+
+      // Step 4b: Sump Drip Tray
+      pulseBullseye(
+        vTrayTarget.ringMat,
+        vTrayTarget.coreMat,
+        alignedIndex === 0 && !session.trayDone,
+        0
+      );
+      const isAlignedTray = alignedIndex === 0 && !session.trayDone;
+      let justCompleted = false;
+
+      if (isAlignedTray) {
+        vAnimTrayRoll.visible = true;
+        vAnimTrayRoll.position.set(-0.2 + vTrayHoldProgress * 0.4, 0.09, 0.2);
+        vAnimTrayRoll.rotation.z = -vTrayHoldProgress * 5.5;
+
+        if (isHolding) {
+          workshopAudio.playPlanting();
+          vTrayHoldProgress = Math.min(1, vTrayHoldProgress + dt / 0.6);
+          if (vTrayHoldProgress >= 1) {
+            session.trayDone = true;
+            justCompleted = true;
+            workshopAudio.playSnapComplete();
+          }
+        }
+      }
+
+      return {
+        stepDone: session.trayDone,
+        subProgress: isAlignedTray ? vTrayHoldProgress : 0,
+        completedCount: session.trayDone ? 1 : 0,
+        totalCount: 1,
+        subActionLabel: 'Hold: Fit Sump Drip Tray',
+        justCompletedSubTarget: justCompleted,
+      };
+    }
+
+    return {
+      stepDone: false,
+      subProgress: 0,
+      completedCount: 0,
+      totalCount: 0,
+      subActionLabel: 'Build Vertical Rack',
+    };
+  };
+
   const update = (dt: number, time: number, nowMs: number) => {
     const pulseScale = 1 + Math.sin(time * 3.8) * 0.03;
     rackBeacon.scale.set(pulseScale, pulseScale, 1);
@@ -1700,6 +2925,12 @@ export function buildGardenYard(
     }
     if (swatchCaddy.visible) {
       swatchBlock.rotation.y = time * 0.7;
+    }
+    if (vStep5Halo.visible) {
+      vStep5HaloMat.opacity = 0.48 + Math.sin(time * 5.2) * 0.28;
+    }
+    if (verticalSwatchCaddy.visible) {
+      vSwatchBlock.rotation.y = time * 0.7;
     }
 
     const forecast = WEATHER_FORECASTS[activeWeatherMode] ?? WEATHER_FORECASTS.normal;
@@ -1776,10 +3007,70 @@ export function buildGardenYard(
         tv.harvestRing.rotation.z = time * 1.1;
       }
     });
+
+    verticalTowerVisuals.forEach((tv, idx) => {
+      const effectiveTier: TierSaveState = tv.pod?.structureType
+        ? gardenPodToTierState(tv.pod)
+        : {
+            tierIndex: tv.slot.slotIndex,
+            pipeInstalled: tv.slot.built && tv.slot.towerInstalled,
+            cropId: tv.slot.cropId,
+            plantedAtMs: tv.slot.plantedAtMs,
+            wateredAtMs: tv.slot.wateredAtMs,
+            waterDurationHours: tv.slot.waterDurationHours,
+            harvested: tv.slot.harvested,
+          };
+
+      const live = computeTierLiveMetrics(
+        effectiveTier,
+        nowMs,
+        activeWeatherMode,
+        activeShadeCloth,
+        activeWindbreak,
+        activeStormBrace
+      );
+
+      if (tv.alertRing) {
+        const s = 1 + Math.sin(time * 5.2 + idx) * 0.08;
+        tv.alertRing.scale.set(s, s, 1);
+      }
+
+      const isHorizontalPod = tv.pod?.structureType === 'horizontal';
+      if (live.waterPct > 0) {
+        tv.waterGroup.visible = true;
+        tv.waterGroup.scale.y = Math.max(0.14, live.waterPct / 100);
+        tv.pulses.forEach((p, pidx) => {
+          p.visible = true;
+          const phase = (time * 0.72 + pidx * 0.25 + idx * 0.17) % 1;
+          p.position.y = isHorizontalPod ? -0.092 + phase * 0.072 : 1.08 - phase * 0.72;
+        });
+      } else {
+        tv.waterGroup.visible = false;
+        tv.pulses.forEach((p) => {
+          p.visible = false;
+        });
+      }
+
+      if (tv.sprouts.length > 0) {
+        const s = (isHorizontalPod ? 0.12 : 0.16) + (live.growthPct / 100) * 0.92;
+        tv.sprouts.forEach((sp, sidx) => {
+          sp.scale.set(s, s, s);
+          sp.rotation.z = Math.sin(time * leafSwayFreq + sidx + idx) * leafSwayAmp;
+        });
+      }
+
+      tv.harvestRing.visible = live.harvestReady;
+      if (live.harvestReady) {
+        const hPulse = 1 + Math.sin(time * 4.2 + idx) * 0.08;
+        tv.harvestRing.scale.set(hPulse, hPulse, 1);
+        tv.harvestRing.rotation.z = time * 1.1;
+      }
+    });
   };
 
   const dispose = () => {
     clearDynamicRack();
+    clearDynamicVerticalRacks();
     group.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         obj.geometry.dispose();
@@ -1802,6 +3093,7 @@ export function buildGardenYard(
     group,
     colliders,
     rackAnchor: new THREE.Vector3(0, 0, -0.85),
+    verticalRackAnchor: new THREE.Vector3(-2.35, 0, 1.03),
     jojoAnchor: new THREE.Vector3(2.25, 0, -1.75),
     weatherAnchor: new THREE.Vector3(-2.25, 0, -1.75),
     kitchenDoorAnchor: new THREE.Vector3(-1.45, 0, 4.15),
@@ -1813,6 +3105,9 @@ export function buildGardenYard(
     getRackRaycastTargets,
     stepRackManualTool,
     resetRackBuildToolProgress,
+    getVerticalRackRaycastTargets,
+    stepVerticalRackManualTool,
+    resetVerticalRackBuildToolProgress,
     update,
     dispose,
   };

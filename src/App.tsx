@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AdminDocumentsModal } from './components/AdminDocumentsModal';
 import { AdminPortal } from './components/AdminPortal';
+import { BioLabModal } from './components/BioLabModal';
 import {
   CompostStationModal,
   type WorkstationTab,
@@ -9,9 +10,10 @@ import { DualTouchControls } from './components/DualTouchControls';
 import { EinsteinNarrator } from './components/EinsteinNarrator';
 import { ElNinoDefenseModal } from './components/ElNinoDefenseModal';
 import { FarmerLoginOverlay } from './components/FarmerLoginOverlay';
-import { GardenRackPanel } from './components/GardenRackPanel';
+import { GardenRackPanel, type GardenRackPanelTab } from './components/GardenRackPanel';
 import { LeaderboardModal } from './components/LeaderboardModal';
 import { ParentPortal } from './components/ParentPortal';
+import { SafetyChecklistGate } from './components/SafetyChecklistGate';
 import { SolarWorkshopPanel } from './components/SolarWorkshopPanel';
 import { WickExplainerModal } from './components/WickExplainerModal';
 import { WorkshopHud } from './components/WorkshopHud';
@@ -66,6 +68,24 @@ import {
 } from './firebase/storeService';
 import { workshopAudio } from './workshop/audio';
 import {
+  STRUCTURE_LABELS,
+  applyRemedyToPod,
+  assignCompletedKitchenBuildToPod,
+  craftBioLabRemedy,
+  createDefaultGardenPods,
+  createEmptyGardenPod,
+  gardenPodToTierState,
+  getCrisisWindowStatus,
+  isWithinCrisisWindow,
+  loadBioLabLocalState,
+  pickNextAlertForPods,
+  saveBioLabLocalState,
+  type BioAlertType,
+  type BioIngredientId,
+  type BioLabLocalState,
+  type PodStructureType,
+} from './workshop/bioLabData';
+import {
   COMPOST_CONTAINER_OPTIONS,
   DRIP_BOTTLE_OPTIONS,
   MULCH_OPTIONS,
@@ -97,18 +117,47 @@ import {
   type SolarWiringMode,
 } from './workshop/solarData';
 import type { SolarTargetKind } from './workshop/solarWorkshopBuilder';
-import { BUILD_STEPS, type BuildStepId, type GradeTier } from './workshop/steps';
+import {
+  getBuildStepDef,
+  type BuildStepId,
+  type GradeTier,
+  type KitchenBuildOption,
+} from './workshop/steps';
+import {
+  verticalRackToTierState,
+  type VerticalRackSlotIndex,
+} from './workshop/verticalRacks';
 import { workshopVoiceover, type VoiceoverState } from './workshop/voiceover';
+
+const KITCHEN_BUILD_OPT_PREFIX = 'gxa_kitchen_build_opt_';
+
+function loadKitchenBuildOption(farmerKey: string): KitchenBuildOption {
+  try {
+    const raw = window.localStorage.getItem(`${KITCHEN_BUILD_OPT_PREFIX}${farmerKey}`);
+    return raw === 'horizontal' ? 'horizontal' : 'tower';
+  } catch {
+    return 'tower';
+  }
+}
+
+function saveKitchenBuildOption(farmerKey: string, option: KitchenBuildOption): void {
+  try {
+    window.localStorage.setItem(`${KITCHEN_BUILD_OPT_PREFIX}${farmerKey}`, option);
+  } catch {
+    // ignore storage quota
+  }
+}
 
 const INITIAL_HUD_STATE: WorkshopHudState = {
   activeZone: 'kitchen',
+  kitchenBuildOption: 'tower',
   stepId: 'GET_SAW',
   toolId: 'none',
   inRange: false,
   isBusy: false,
   cutawayMode: false,
   cutawayAvailable: false,
-  targetLabel: 'Hacksaw (West Counter)',
+  targetLabel: 'Reservoir Base (West Counter)',
   manualAimMode: false,
   reticleAligned: false,
   subProgress: 0,
@@ -119,6 +168,15 @@ const INITIAL_HUD_STATE: WorkshopHudState = {
   solarTarget: null,
   rackBuildSession: null,
   rackSubActionLabel: 'Build Rack',
+  verticalRackBuildSession: null,
+  verticalRackSubActionLabel: 'Build Vertical Rack',
+};
+
+const DEFAULT_BIOLAB_STATE: BioLabLocalState = {
+  pods: createDefaultGardenPods(),
+  craftedRemedy: null,
+  lastAutoAlertAtMs: null,
+  safetyChecklistDone: false,
 };
 
 function toResilienceState(profile: FarmerProfile): GardenResilienceState {
@@ -166,6 +224,7 @@ export function App() {
 
   const [wickModalOpen, setWickModalOpen] = useState(false);
   const [rackPanelOpen, setRackPanelOpen] = useState(false);
+  const [rackPanelTab, setRackPanelTab] = useState<GardenRackPanelTab>('pods');
   const [rackBuilderName, setRackBuilderName] = useState('Farmer');
   const rackBuilderNameRef = useRef('Farmer');
   const [elNinoHubOpen, setElNinoHubOpen] = useState(false);
@@ -175,11 +234,22 @@ export function App() {
   const [compostDropdownOpen, setCompostDropdownOpen] = useState(false);
   const [leaderboardOpen, setLeaderboardOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [crisisClockMs, setCrisisClockMs] = useState(() => Date.now());
   const [bannerVisible, setBannerVisible] = useState(false);
   const [bannerIndex, setBannerIndex] = useState(0);
   const optimalChimePlayedRef = useRef(false);
   const harvestInFlightTiersRef = useRef<Set<number>>(new Set());
+  const harvestInFlightVerticalRef = useRef<Set<VerticalRackSlotIndex>>(new Set());
+  const harvestInFlightPodsRef = useRef<Set<0 | 1 | 2>>(new Set());
   const solarActionHandlerRef = useRef<(target: SolarTargetKind) => void>(() => {});
+  const deployVerticalTowerRef = useRef<(slotIndex: VerticalRackSlotIndex) => void>(() => {});
+  const [bioLabState, setBioLabState] = useState<BioLabLocalState>(DEFAULT_BIOLAB_STATE);
+  const bioLabStateRef = useRef<BioLabLocalState>(DEFAULT_BIOLAB_STATE);
+  const [bioLabOpen, setBioLabOpen] = useState(false);
+  const [bioLabHudOverride, setBioLabHudOverride] = useState<string | null>(null);
+  const autoTransferInFlightRef = useRef(false);
+  const testAlertCycleRef = useRef(0);
+  const transferCompletedKitchenBuildRef = useRef<(opt?: KitchenBuildOption) => void>(() => {});
 
   useEffect(() => {
     profileRef.current = farmerProfile;
@@ -250,6 +320,75 @@ export function App() {
     []
   );
 
+  const updateBioLabState = useCallback(
+    (updater: (prev: BioLabLocalState) => BioLabLocalState) => {
+      const prev = bioLabStateRef.current;
+      const next = updater(prev);
+      if (next === prev) return;
+      bioLabStateRef.current = next;
+      setBioLabState(next);
+      const key = profileRef.current?.farmerKey;
+      if (key) {
+        saveBioLabLocalState(key, next);
+      }
+      sceneRef.current?.syncGardenPods(next.pods);
+    },
+    []
+  );
+
+  const transferCompletedKitchenBuild = useCallback(
+    (buildOptionOverride?: KitchenBuildOption) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile || autoTransferInFlightRef.current) return;
+      autoTransferInFlightRef.current = true;
+      try {
+        const opt = buildOptionOverride ?? loadKitchenBuildOption(currentProfile.farmerKey);
+        const structureType: PodStructureType = opt === 'horizontal' ? 'horizontal' : 'vertical';
+        const now = Date.now();
+        const result = assignCompletedKitchenBuildToPod(
+          bioLabStateRef.current.pods,
+          structureType,
+          now
+        );
+        if (result.assignedPodIndex !== null) {
+          const nextBio: BioLabLocalState = {
+            ...bioLabStateRef.current,
+            pods: result.updatedPods,
+          };
+          bioLabStateRef.current = nextBio;
+          setBioLabState(nextBio);
+          saveBioLabLocalState(currentProfile.farmerKey, nextBio);
+          sceneRef.current?.syncGardenPods(nextBio.pods);
+          sceneRef.current?.clearCompletedPipeSilently();
+          persistProfileUpdate((prev) => ({
+            ...prev,
+            kitchenStep: 'GET_SAW',
+            litresSaved: prev.litresSaved + 9,
+          }));
+          const structLabel = STRUCTURE_LABELS[structureType];
+          const msg = `${structLabel} completed and placed into Garden Pod ${result.assignedPodIndex + 1}! Head through Door 2 Garden to plant & water.`;
+          setBioLabHudOverride(msg);
+          workshopVoiceover.speakCustom(msg);
+        } else {
+          sceneRef.current?.clearCompletedPipeSilently();
+          persistProfileUpdate((prev) => ({
+            ...prev,
+            kitchenStep: 'GET_SAW',
+          }));
+          const fullMsg =
+            'All 3 Garden Pods are filled! Visit Door 2 Garden to harvest or clear a Pod slot before placing a new build.';
+          setBioLabHudOverride(fullMsg);
+          workshopVoiceover.speakCustom(fullMsg);
+        }
+      } finally {
+        autoTransferInFlightRef.current = false;
+      }
+    },
+    [persistProfileUpdate]
+  );
+
+  transferCompletedKitchenBuildRef.current = transferCompletedKitchenBuild;
+
   useEffect(() => {
     void testFirestoreConnection();
   }, []);
@@ -286,6 +425,10 @@ export function App() {
           };
         });
 
+        if (step !== 'COMPLETE') {
+          setBioLabHudOverride(null);
+        }
+
         if (step === 'COMPLETE' && prevProfile && elapsed !== null) {
           void recordCompetitionRun({
             profile: prevProfile,
@@ -295,8 +438,13 @@ export function App() {
             console.error('Failed to record competition run:', err);
           });
         }
+
+        if (step === 'COMPLETE') {
+          transferCompletedKitchenBuildRef.current();
+        }
       },
       onZoneChanged: (zone: ActiveZone) => {
+        setBioLabHudOverride(null);
         persistProfileUpdate((prev) => ({
           ...prev,
           activeZone: zone,
@@ -306,9 +454,17 @@ export function App() {
           workshopVoiceover.speakSolarStep(stepNum);
         }
       },
-      onOpenRackManager: () => {
+      onOpenRackManager: (initialTab?: 'pods' | 'horizontal' | 'vertical') => {
         setNowMs(Date.now());
         setElNinoHubOpen(false);
+        setBioLabOpen(false);
+        setRackPanelTab(
+          initialTab === 'vertical'
+            ? 'vertical'
+            : initialTab === 'horizontal'
+              ? 'horizontal'
+              : 'pods'
+        );
         setRackPanelOpen(true);
       },
       onConfirm3DRackBuild: (rackIndex: number, materialId: RackMaterialId, quickBuilt: boolean) => {
@@ -335,7 +491,9 @@ export function App() {
             prev.rackSize,
             prev.tiers,
             toResilienceState(prev),
-            nextBuiltRacks
+            nextBuiltRacks,
+            prev.solar,
+            prev.verticalRacks
           );
           return {
             ...prev,
@@ -350,6 +508,59 @@ export function App() {
               : 'Ready for your self-watering PVC pipe and seeds!'
           }`
         );
+      },
+      onConfirm3DVerticalRackBuild: (
+        slotIndex: VerticalRackSlotIndex,
+        materialId: RackMaterialId,
+        quickBuilt: boolean
+      ) => {
+        const matDef = getRackMaterialById(materialId);
+        const isRecyclable = matDef.category === 'recyclable';
+        const builder = rackBuilderNameRef.current.trim() || profileRef.current?.farmerName || 'Farmer';
+        const builtAtMs = Date.now();
+        workshopAudio.playPourAndBloom();
+        persistProfileUpdate((prev) => {
+          const prevSlot = prev.verticalRacks.find((s) => s.slotIndex === slotIndex);
+          const nextVerticalRacks = prev.verticalRacks.map((slot) =>
+            slot.slotIndex === slotIndex
+              ? {
+                  ...slot,
+                  built: true,
+                  materialId: matDef.id,
+                  isRecyclable,
+                  builderName: builder,
+                  builtAtMs,
+                  quickBuilt,
+                }
+              : slot
+          );
+          const earnedBonus =
+            isRecyclable && !prevSlot?.isRecyclable ? matDef.ecoPoints : 0;
+          const nextEcoPoints = Math.min(100000, prev.ecoBuilderPoints + earnedBonus);
+          sceneRef.current?.syncGardenTiers(
+            prev.rackSize,
+            prev.tiers,
+            toResilienceState(prev),
+            prev.builtRacks,
+            prev.solar,
+            nextVerticalRacks
+          );
+          return {
+            ...prev,
+            verticalRacks: nextVerticalRacks,
+            ecoBuilderPoints: nextEcoPoints,
+          };
+        });
+        workshopVoiceover.speakCustom(
+          `Vertical Rack V${slotIndex + 1} of 3 built in 3D with ${matDef.name} by ${builder}! ${
+            isRecyclable
+              ? 'Eco-Builder bonus points awarded for choosing a recyclable stand.'
+              : 'Now place a Vertical Hydroponic Tower from Kitchen Room 1 onto this stand!'
+          }`
+        );
+      },
+      onDeployReadyVerticalTower: (slotIndex: VerticalRackSlotIndex) => {
+        deployVerticalTowerRef.current(slotIndex);
       },
       onOpenElNinoHub: () => {
         setRackPanelOpen(false);
@@ -462,6 +673,10 @@ export function App() {
           setAdminProfile(null);
           setFarmerProfile(spawnProfile);
           setNowMs(Date.now());
+          const loadedBio = loadBioLabLocalState(spawnProfile.farmerKey);
+          bioLabStateRef.current = loadedBio;
+          setBioLabState(loadedBio);
+          const buildOpt = loadKitchenBuildOption(spawnProfile.farmerKey);
           sceneRef.current?.applySavedProfile(
             'kitchen',
             spawnProfile.kitchenStep,
@@ -471,8 +686,14 @@ export function App() {
             toResilienceState(spawnProfile),
             spawnProfile.door3,
             spawnProfile.builtRacks,
-            spawnProfile.solar
+            spawnProfile.solar,
+            buildOpt,
+            spawnProfile.verticalRacks
           );
+          sceneRef.current?.syncGardenPods(loadedBio.pods);
+          if (spawnProfile.kitchenStep === 'COMPLETE') {
+            transferCompletedKitchenBuildRef.current(buildOpt);
+          }
           if (restored.activeZone !== 'kitchen') {
             void saveFarmerProgress(spawnProfile).catch(() => {});
           }
@@ -513,7 +734,65 @@ export function App() {
     };
   }, []);
 
-  const hasActiveCrops = Boolean(farmerProfile?.tiers.some((t) => t.cropId !== null));
+  const hasActiveCrops = Boolean(
+    farmerProfile?.tiers.some((t) => t.cropId !== null) ||
+      farmerProfile?.verticalRacks.some((v) => v.cropId !== null) ||
+      bioLabState.pods.some((p) => p.cropId !== null)
+  );
+
+  useEffect(() => {
+    if (!farmerProfile) return;
+    setCrisisClockMs(Date.now());
+    const id = window.setInterval(() => {
+      setCrisisClockMs(Date.now());
+    }, 30000);
+    return () => window.clearInterval(id);
+  }, [farmerProfile?.farmerKey]);
+
+  const crisisStatus = useMemo(() => getCrisisWindowStatus(new Date(crisisClockMs)), [crisisClockMs]);
+
+  useEffect(() => {
+    if (!farmerProfile || !bioLabState.safetyChecklistDone) return;
+    const now = Date.now();
+    if (!isWithinCrisisWindow(new Date(now))) return;
+    const hasAnyActiveAlert = bioLabState.pods.some((p) => p.activeAlert !== null);
+    if (hasAnyActiveAlert || bioLabState.craftedRemedy !== null) return;
+    const hasOccupiedPod = bioLabState.pods.some((p) => p.structureType !== null);
+    if (!hasOccupiedPod) return;
+    if (
+      bioLabState.lastAutoAlertAtMs !== null &&
+      now - bioLabState.lastAutoAlertAtMs < 180000
+    ) {
+      return;
+    }
+
+    const seedIdx = testAlertCycleRef.current++;
+    const res = pickNextAlertForPods(
+      bioLabState.pods,
+      farmerProfile.weatherMode,
+      now,
+      false,
+      seedIdx
+    );
+    if (!res.alert || res.triggeredPodIndex === null) return;
+
+    updateBioLabState((prev) => ({
+      ...prev,
+      pods: res.updatedPods,
+      lastAutoAlertAtMs: now,
+    }));
+    const msg = `${res.alert.description} Click 5 Bio Lab to follow the glowing ingredient orbs.`;
+    setBioLabHudOverride(msg);
+    workshopVoiceover.speakCustom(msg);
+  }, [
+    farmerProfile,
+    bioLabState.safetyChecklistDone,
+    bioLabState.pods,
+    bioLabState.craftedRemedy,
+    bioLabState.lastAutoAlertAtMs,
+    crisisClockMs,
+    updateBioLabState,
+  ]);
 
   useEffect(() => {
     if (!rackPanelOpen && !rackDropdownOpen && hudState.activeZone !== 'garden' && !hasActiveCrops) {
@@ -550,19 +829,46 @@ export function App() {
     if (farmerProfile.solar.dustLevel > 0) {
       activeStages.add('solar_maintenance');
     }
-    const anyHarvestReady = farmerProfile.tiers.some(
-      (t) =>
-        computeTierLiveMetrics(
-          t,
-          nowMs,
-          farmerProfile.weatherMode,
-          farmerProfile.shadeClothInstalled,
-          farmerProfile.windbreakInstalled,
-          farmerProfile.stormBraceInstalled,
-          systemConfig.maxHarvestHoursCap,
-          solarTelemetry.gardenPumpEfficiencyPct
-        ).harvestReady
-    );
+    const anyHarvestReady =
+      farmerProfile.tiers.some(
+        (t) =>
+          computeTierLiveMetrics(
+            t,
+            nowMs,
+            farmerProfile.weatherMode,
+            farmerProfile.shadeClothInstalled,
+            farmerProfile.windbreakInstalled,
+            farmerProfile.stormBraceInstalled,
+            systemConfig.maxHarvestHoursCap,
+            solarTelemetry.gardenPumpEfficiencyPct
+          ).harvestReady
+      ) ||
+      farmerProfile.verticalRacks.some(
+        (v) =>
+          computeTierLiveMetrics(
+            verticalRackToTierState(v),
+            nowMs,
+            farmerProfile.weatherMode,
+            farmerProfile.shadeClothInstalled,
+            farmerProfile.windbreakInstalled,
+            farmerProfile.stormBraceInstalled,
+            systemConfig.maxHarvestHoursCap,
+            solarTelemetry.gardenPumpEfficiencyPct
+          ).harvestReady
+      ) ||
+      bioLabState.pods.some(
+        (pod) =>
+          computeTierLiveMetrics(
+            gardenPodToTierState(pod),
+            nowMs,
+            farmerProfile.weatherMode,
+            farmerProfile.shadeClothInstalled,
+            farmerProfile.windbreakInstalled,
+            farmerProfile.stormBraceInstalled,
+            systemConfig.maxHarvestHoursCap,
+            solarTelemetry.gardenPumpEfficiencyPct
+          ).harvestReady
+      );
     if (anyHarvestReady) {
       activeStages.add('harvest_ready');
     }
@@ -585,6 +891,7 @@ export function App() {
     systemConfig.compostYieldCycleLimit,
     systemConfig.maxHarvestHoursCap,
     solarTelemetry.gardenPumpEfficiencyPct,
+    bioLabState.pods,
     nowMs,
   ]);
 
@@ -643,6 +950,10 @@ export function App() {
           console.error('Failed to persist Kitchen spawn zone:', err);
         });
       }
+      const loadedBio = loadBioLabLocalState(spawnProfile.farmerKey);
+      bioLabStateRef.current = loadedBio;
+      setBioLabState(loadedBio);
+      const buildOpt = loadKitchenBuildOption(spawnProfile.farmerKey);
       sceneRef.current?.applySavedProfile(
         'kitchen',
         spawnProfile.kitchenStep,
@@ -652,9 +963,14 @@ export function App() {
         toResilienceState(spawnProfile),
         spawnProfile.door3,
         spawnProfile.builtRacks,
-        spawnProfile.solar
+        spawnProfile.solar,
+        buildOpt,
+        spawnProfile.verticalRacks
       );
-      if (isReturning) {
+      sceneRef.current?.syncGardenPods(loadedBio.pods);
+      if (spawnProfile.kitchenStep === 'COMPLETE') {
+        transferCompletedKitchenBuildRef.current(buildOpt);
+      } else if (isReturning) {
         workshopVoiceover.speakCustom(
           `Welcome back, ${spawnProfile.farmerName}! You are in the Kitchen Workshop—your farm progress is restored.`
         );
@@ -791,9 +1107,13 @@ export function App() {
     setRackPanelOpen(false);
     setElNinoHubOpen(false);
     setCompostModalOpen(false);
+    setBioLabOpen(false);
+    setBioLabHudOverride(null);
     setWickModalOpen(false);
     setDocsModalOpen(false);
     setLeaderboardOpen(false);
+    bioLabStateRef.current = DEFAULT_BIOLAB_STATE;
+    setBioLabState(DEFAULT_BIOLAB_STATE);
     setFarmerProfile(null);
     setParentProfile(null);
     setAdminProfile(null);
@@ -826,7 +1146,17 @@ export function App() {
     sceneRef.current?.setGradeTier(tier);
   }, []);
 
+  const handleSelectKitchenBuildOption = useCallback((option: KitchenBuildOption) => {
+    setBioLabHudOverride(null);
+    const key = profileRef.current?.farmerKey;
+    if (key) {
+      saveKitchenBuildOption(key, option);
+    }
+    sceneRef.current?.setKitchenBuildOption(option, true);
+  }, []);
+
   const handleReplayVoiceover = useCallback(() => {
+    setBioLabHudOverride(null);
     sceneRef.current?.replayVoiceover();
   }, []);
 
@@ -839,6 +1169,7 @@ export function App() {
   }, []);
 
   const handleReset = useCallback(() => {
+    setBioLabHudOverride(null);
     sceneRef.current?.resetWorkshop();
   }, []);
 
@@ -846,13 +1177,15 @@ export function App() {
     setRackPanelOpen(false);
     setElNinoHubOpen(false);
     setCompostModalOpen(false);
+    setBioLabOpen(false);
+    setBioLabHudOverride(null);
     if (targetZone === 'kitchen') {
       workshopVoiceover.speakCustom(
         'Walk toward South Door 1 (Kitchen) to step inside and fabricate your next self-watering PVC pipe!'
       );
     } else if (targetZone === 'garden') {
       workshopVoiceover.speakCustom(
-        'Walk toward South Door 2 (Garden) to step outside and check your Vertical Rack!'
+        'Walk toward South Door 2 (Garden) to step outside and check your Garden Pods!'
       );
     } else if (targetZone === 'compost') {
       workshopVoiceover.speakCustom(
@@ -869,6 +1202,8 @@ export function App() {
     setRackPanelOpen(false);
     setElNinoHubOpen(false);
     setCompostModalOpen(false);
+    setBioLabOpen(false);
+    setBioLabHudOverride(null);
     workshopAudio.playPickup();
     sceneRef.current?.switchZone(zone, true);
   }, []);
@@ -890,7 +1225,9 @@ export function App() {
           nextSize,
           nextTiers,
           toResilienceState(prev),
-          nextBuiltRacks
+          nextBuiltRacks,
+          prev.solar,
+          prev.verticalRacks
         );
         return {
           ...prev,
@@ -909,6 +1246,15 @@ export function App() {
     sceneRef.current?.start3DRackBuild(rackIndex, true);
     workshopVoiceover.speakCustom(
       'Choose your frame material below, then aim and hold on the 3D rack targets to fasten, drill drainage holes, and fit the moisture liner!'
+    );
+  }, []);
+
+  const handleOpenVerticalRackWorkbench = useCallback((slotIndex?: VerticalRackSlotIndex) => {
+    setRackPanelOpen(false);
+    setElNinoHubOpen(false);
+    sceneRef.current?.start3DVerticalRackBuild(slotIndex, true);
+    workshopVoiceover.speakCustom(
+      'Choose your vertical stand material below, then aim and hold on the 3D bay targets to bolt the base rails, collar braces, and sump tray!'
     );
   }, []);
 
@@ -940,7 +1286,9 @@ export function App() {
           prev.rackSize,
           nextTiers,
           toResilienceState(nextProfile),
-          prev.builtRacks
+          prev.builtRacks,
+          prev.solar,
+          prev.verticalRacks
         );
         return nextProfile;
       });
@@ -953,6 +1301,61 @@ export function App() {
     },
     [persistProfileUpdate]
   );
+
+  const handleDeployVerticalTower = useCallback(
+    (slotIndex: VerticalRackSlotIndex) => {
+      let didDeploy = false;
+      const now = Date.now();
+      persistProfileUpdate((prev) => {
+        if (prev.kitchenStep !== 'COMPLETE') return prev;
+        const target = prev.verticalRacks.find((s) => s.slotIndex === slotIndex);
+        if (!target || target.towerInstalled) return prev;
+        didDeploy = true;
+        const nextVerticalRacks = prev.verticalRacks.map((slot) =>
+          slot.slotIndex === slotIndex
+            ? {
+                ...slot,
+                built: true,
+                towerInstalled: true,
+                materialId: slot.materialId || 'reclaimed_pvc',
+                isRecyclable: slot.built ? slot.isRecyclable : true,
+                builderName: slot.built ? slot.builderName : prev.farmerName || 'Farmer',
+                builtAtMs: slot.builtAtMs ?? now,
+                wateredAtMs: slot.wateredAtMs ?? now,
+              }
+            : slot
+        );
+        const nextProfile: FarmerProfile = {
+          ...prev,
+          kitchenStep: 'GET_SAW',
+          verticalRacks: nextVerticalRacks,
+          litresSaved: prev.litresSaved + 9,
+        };
+        sceneRef.current?.syncGardenTiers(
+          prev.rackSize,
+          prev.tiers,
+          toResilienceState(nextProfile),
+          prev.builtRacks,
+          prev.solar,
+          nextVerticalRacks
+        );
+        return nextProfile;
+      });
+      if (!didDeploy) return;
+      workshopAudio.playPickup();
+      sceneRef.current?.clearCompletedPipeSilently();
+      setNowMs(now);
+      setElNinoHubOpen(false);
+      setRackPanelTab('vertical');
+      setRackPanelOpen(true);
+      workshopVoiceover.speakCustom(
+        `Vertical Hydroponic Tower slotted onto Bay V${slotIndex + 1}! Pick an El Niño-resilient seed for its 4 angled sponge cups.`
+      );
+    },
+    [persistProfileUpdate]
+  );
+
+  deployVerticalTowerRef.current = handleDeployVerticalTower;
 
   const handlePlantSeed = useCallback(
     (tierIndex: number, cropId: CropId) => {
@@ -986,7 +1389,9 @@ export function App() {
           prev.rackSize,
           nextTiers,
           toResilienceState(prev),
-          prev.builtRacks
+          prev.builtRacks,
+          prev.solar,
+          prev.verticalRacks
         );
         nextSnapshot = { ...prev, tiers: nextTiers };
         return nextSnapshot;
@@ -1003,6 +1408,64 @@ export function App() {
       workshopAudio.playPlanting();
       void syncStudentActiveGrows(nextSnapshot).catch((err) => {
         console.error('Failed to sync planted crop to store pipeline:', err);
+      });
+      setNowMs(now);
+    },
+    [persistProfileUpdate]
+  );
+
+  const handlePlantVerticalSeed = useCallback(
+    (slotIndex: VerticalRackSlotIndex, cropId: CropId) => {
+      if (!getCropById(cropId)) return;
+      const now = Date.now();
+      const limit = Math.max(1, systemConfigRef.current.compostYieldCycleLimit);
+      let didPlant = false;
+      let nextSnapshot: FarmerProfile | null = null;
+      let blockedByCompost = false;
+
+      persistProfileUpdate((prev) => {
+        if (prev.compostYieldsSinceRefresh >= limit) {
+          blockedByCompost = true;
+          return prev;
+        }
+        const targetSlot = prev.verticalRacks.find((s) => s.slotIndex === slotIndex);
+        if (!targetSlot || !targetSlot.built || !targetSlot.towerInstalled || targetSlot.cropId !== null) {
+          return prev;
+        }
+        didPlant = true;
+        const nextVerticalRacks = prev.verticalRacks.map((slot) =>
+          slot.slotIndex === slotIndex
+            ? {
+                ...slot,
+                cropId,
+                plantedAtMs: now,
+                wateredAtMs: now,
+              }
+            : slot
+        );
+        sceneRef.current?.syncGardenTiers(
+          prev.rackSize,
+          prev.tiers,
+          toResilienceState(prev),
+          prev.builtRacks,
+          prev.solar,
+          nextVerticalRacks
+        );
+        nextSnapshot = { ...prev, verticalRacks: nextVerticalRacks };
+        return nextSnapshot;
+      });
+
+      if (blockedByCompost) {
+        workshopVoiceover.speakCustom(
+          `Your racks need fresh compost after ${limit} yields! Head to Door 3 Compost to prepare and bring in a new batch first.`
+        );
+        return;
+      }
+      if (!didPlant || !nextSnapshot) return;
+
+      workshopAudio.playPlanting();
+      void syncStudentActiveGrows(nextSnapshot).catch((err) => {
+        console.error('Failed to sync vertical rack planted crop to store pipeline:', err);
       });
       setNowMs(now);
     },
@@ -1043,7 +1506,57 @@ export function App() {
           prev.rackSize,
           nextTiers,
           toResilienceState(nextProfile),
-          prev.builtRacks
+          prev.builtRacks,
+          prev.solar,
+          prev.verticalRacks
+        );
+        return nextProfile;
+      });
+      if (!didWater) return;
+      workshopAudio.playPourAndBloom();
+      setNowMs(now);
+    },
+    [persistProfileUpdate]
+  );
+
+  const handleWaterVerticalRack = useCallback(
+    (slotIndex: VerticalRackSlotIndex) => {
+      const now = Date.now();
+      let didWater = false;
+      persistProfileUpdate((prev) => {
+        const targetSlot = prev.verticalRacks.find((s) => s.slotIndex === slotIndex);
+        if (!targetSlot || !targetSlot.built || !targetSlot.towerInstalled || prev.jojoLitres < 3) {
+          return prev;
+        }
+        const pumpEff = computeSolarTelemetry(prev.solar, prev.weatherMode).gardenPumpEfficiencyPct;
+        const live = computeTierLiveMetrics(
+          verticalRackToTierState(targetSlot),
+          now,
+          prev.weatherMode,
+          prev.shadeClothInstalled,
+          prev.windbreakInstalled,
+          prev.stormBraceInstalled,
+          systemConfigRef.current.maxHarvestHoursCap,
+          pumpEff
+        );
+        if (live.waterPct >= 95) return prev;
+        didWater = true;
+        const nextVerticalRacks = prev.verticalRacks.map((slot) =>
+          slot.slotIndex === slotIndex ? { ...slot, wateredAtMs: now } : slot
+        );
+        const nextProfile: FarmerProfile = {
+          ...prev,
+          jojoLitres: Math.max(0, prev.jojoLitres - 3),
+          litresSaved: prev.litresSaved + 9,
+          verticalRacks: nextVerticalRacks,
+        };
+        sceneRef.current?.syncGardenTiers(
+          prev.rackSize,
+          prev.tiers,
+          toResilienceState(nextProfile),
+          prev.builtRacks,
+          prev.solar,
+          nextVerticalRacks
         );
         return nextProfile;
       });
@@ -1125,7 +1638,8 @@ export function App() {
             nextTiers,
             toResilienceState(prev),
             prev.builtRacks,
-            nextSolar
+            nextSolar,
+            prev.verticalRacks
           );
           const nextBest =
             elapsed !== null
@@ -1194,6 +1708,148 @@ export function App() {
     [persistProfileUpdate]
   );
 
+  const handleHarvestVerticalRack = useCallback(
+    (slotIndex: VerticalRackSlotIndex) => {
+      if (harvestInFlightVerticalRef.current.has(slotIndex)) return;
+      harvestInFlightVerticalRef.current.add(slotIndex);
+
+      try {
+        const now = Date.now();
+        const limit = Math.max(1, systemConfigRef.current.compostYieldCycleLimit);
+        const solarDustLimit = Math.max(1, systemConfigRef.current.solarDustYieldTriggerLimit);
+        const maxCap = systemConfigRef.current.maxHarvestHoursCap;
+        const compEnabled = systemConfigRef.current.competitionTimerEnabled;
+        const startMs = competitionStartRef.current;
+        const elapsed = compEnabled && startMs !== null ? Math.max(500, now - startMs) : null;
+
+        let didHarvest = false;
+        let harvestedCropName = 'Fresh Tower Greens';
+        let harvestedCropShort = 'Crop';
+        let yieldQty = 2;
+        let updatedSnapshot: FarmerProfile | null = null;
+        let triggeredSolarDust = false;
+        let nextYieldCount = 0;
+
+        persistProfileUpdate((prev) => {
+          const targetSlot = prev.verticalRacks.find((s) => s.slotIndex === slotIndex);
+          if (!targetSlot || !targetSlot.built || !targetSlot.towerInstalled || !targetSlot.cropId) {
+            return prev;
+          }
+          const pumpEff = computeSolarTelemetry(prev.solar, prev.weatherMode).gardenPumpEfficiencyPct;
+          const live = computeTierLiveMetrics(
+            verticalRackToTierState(targetSlot),
+            now,
+            prev.weatherMode,
+            prev.shadeClothInstalled,
+            prev.windbreakInstalled,
+            prev.stormBraceInstalled,
+            maxCap,
+            pumpEff
+          );
+          if (!live.harvestReady) return prev;
+
+          const slotCrop = getCropById(targetSlot.cropId);
+          if (!slotCrop) return prev;
+
+          didHarvest = true;
+          harvestedCropName = slotCrop.name;
+          harvestedCropShort = slotCrop.shortLabel;
+          const servingsGain = slotCrop.servingsPerHarvest;
+          yieldQty = Math.max(1, Math.min(8, Math.round(servingsGain / 2)));
+
+          const nextVerticalRacks = prev.verticalRacks.map((slot) =>
+            slot.slotIndex === slotIndex
+              ? {
+                  ...slot,
+                  cropId: null,
+                  plantedAtMs: null,
+                  wateredAtMs: now,
+                }
+              : slot
+          );
+          const nextSolarYields = Math.min(50, prev.solar.yieldsSinceClean + 1);
+          const shouldTriggerDust = prev.solar.step >= 3 && nextSolarYields >= solarDustLimit;
+          triggeredSolarDust = shouldTriggerDust;
+          const nextSolar: SolarProgressState = {
+            ...prev.solar,
+            yieldsSinceClean: nextSolarYields,
+            dustLevel: shouldTriggerDust ? 100 : prev.solar.dustLevel,
+          };
+          sceneRef.current?.syncGardenTiers(
+            prev.rackSize,
+            prev.tiers,
+            toResilienceState(prev),
+            prev.builtRacks,
+            nextSolar,
+            nextVerticalRacks
+          );
+          const nextBest =
+            elapsed !== null
+              ? prev.bestCompetitionMs == null
+                ? elapsed
+                : Math.min(prev.bestCompetitionMs, elapsed)
+              : prev.bestCompetitionMs ?? null;
+          nextYieldCount = Math.min(50, prev.compostYieldsSinceRefresh + 1);
+          updatedSnapshot = {
+            ...prev,
+            totalHarvestedCount: prev.totalHarvestedCount + 1,
+            foodServings: prev.foodServings + servingsGain,
+            compostYieldsSinceRefresh: nextYieldCount,
+            bestCompetitionMs: nextBest,
+            verticalRacks: nextVerticalRacks,
+            solar: nextSolar,
+          };
+          return updatedSnapshot;
+        });
+
+        if (!didHarvest || !updatedSnapshot) return;
+
+        workshopAudio.playPourAndBloom();
+        const savedSnapshot: FarmerProfile = updatedSnapshot;
+
+        void recordStudentHarvest({
+          profile: savedSnapshot,
+          itemTitle: harvestedCropName,
+          category: 'harvest_produce',
+          quantity: yieldQty,
+          growId: `${savedSnapshot.farmerKey.slice(0, 24)}_vrack_${slotIndex}`,
+        }).catch((err) => {
+          console.error('Failed to record vertical tower harvest to Produce Store:', err);
+          workshopVoiceover.speakCustom(
+            'Your vertical tower harvest was saved locally, but uploading to the Parent Store failed. Please check your connection and try again.'
+          );
+        });
+
+        if (elapsed !== null) {
+          void recordCompetitionRun({
+            profile: savedSnapshot,
+            elapsedMs: elapsed,
+            milestoneLabel: `Tower Harvest: ${harvestedCropShort}`,
+          }).catch((err) => {
+            console.error('Failed to record vertical tower harvest competition run:', err);
+          });
+        }
+
+        if (triggeredSolarDust) {
+          workshopVoiceover.speakCustom(
+            'Solar efficiency dropping—check your power system! Dust built up on your Room 4 solar panels. Head to Door 4 Solar Lab to spray and wipe them clean!'
+          );
+        } else if (nextYieldCount >= limit) {
+          workshopVoiceover.speakCustom(
+            `Great vertical tower harvest! After ${limit} yield${limit === 1 ? '' : 's'}, your compost needs refreshing—head to Door 3 Compost to bring a fresh compost batch in!`
+          );
+        } else {
+          workshopVoiceover.speakCustom(
+            `Great harvest from Vertical Rack V${slotIndex + 1}! Your produce is live on the School Produce Store.`
+          );
+        }
+      } finally {
+        harvestInFlightVerticalRef.current.delete(slotIndex);
+      }
+    },
+    [persistProfileUpdate]
+  );
+
   const handleInstallJojo = useCallback(() => {
     workshopAudio.playPourAndBloom();
     persistProfileUpdate((prev) => {
@@ -1207,7 +1863,9 @@ export function App() {
         prev.rackSize,
         prev.tiers,
         toResilienceState(nextProfile),
-        prev.builtRacks
+        prev.builtRacks,
+        prev.solar,
+        prev.verticalRacks
       );
       return nextProfile;
     });
@@ -1233,7 +1891,9 @@ export function App() {
         prev.rackSize,
         prev.tiers,
         toResilienceState(nextProfile),
-        prev.builtRacks
+        prev.builtRacks,
+        prev.solar,
+        prev.verticalRacks
       );
       return nextProfile;
     });
@@ -1251,7 +1911,9 @@ export function App() {
         prev.rackSize,
         prev.tiers,
         toResilienceState(nextProfile),
-        prev.builtRacks
+        prev.builtRacks,
+        prev.solar,
+        prev.verticalRacks
       );
       if (nextInstalled) {
         workshopVoiceover.speakCustom(
@@ -1274,7 +1936,9 @@ export function App() {
         prev.rackSize,
         prev.tiers,
         toResilienceState(nextProfile),
-        prev.builtRacks
+        prev.builtRacks,
+        prev.solar,
+        prev.verticalRacks
       );
       if (nextInstalled) {
         workshopVoiceover.speakCustom(
@@ -1297,7 +1961,9 @@ export function App() {
         prev.rackSize,
         prev.tiers,
         toResilienceState(nextProfile),
-        prev.builtRacks
+        prev.builtRacks,
+        prev.solar,
+        prev.verticalRacks
       );
       if (nextInstalled) {
         workshopVoiceover.speakCustom(
@@ -1324,7 +1990,9 @@ export function App() {
           prev.rackSize,
           prev.tiers,
           toResilienceState(nextProfile),
-          prev.builtRacks
+          prev.builtRacks,
+          prev.solar,
+          prev.verticalRacks
         );
 
         if (nextMode === 'rain_storm') {
@@ -1652,12 +2320,392 @@ export function App() {
   ]);
 
   const handleBuildAnotherPipe = useCallback(() => {
-    handleGuideToDoor('kitchen');
-  }, [handleGuideToDoor]);
+    setBioLabHudOverride(null);
+    const key = profileRef.current?.farmerKey;
+    if (key) {
+      saveKitchenBuildOption(key, 'horizontal');
+    }
+    sceneRef.current?.setKitchenBuildOption('horizontal', true);
+    setRackPanelOpen(false);
+    setBioLabOpen(false);
+    sceneRef.current?.switchZone('kitchen', true);
+  }, []);
 
-  const currentStep = BUILD_STEPS[hudState.stepId];
+  const handleBuildVerticalTowerInKitchen = useCallback(() => {
+    setBioLabHudOverride(null);
+    const key = profileRef.current?.farmerKey;
+    if (key) {
+      saveKitchenBuildOption(key, 'tower');
+    }
+    sceneRef.current?.setKitchenBuildOption('tower', true);
+    setRackPanelOpen(false);
+    setBioLabOpen(false);
+    sceneRef.current?.switchZone('kitchen', true);
+  }, []);
+
+  const handleCompleteSafetyChecklist = useCallback(() => {
+    workshopAudio.playSnapComplete();
+    updateBioLabState((prev) => ({
+      ...prev,
+      safetyChecklistDone: true,
+    }));
+  }, [updateBioLabState]);
+
+  const handleOpenBioLab = useCallback(() => {
+    setRackPanelOpen(false);
+    setElNinoHubOpen(false);
+    setCompostModalOpen(false);
+    setBioLabHudOverride(null);
+    workshopAudio.playPickup();
+    setBioLabOpen(true);
+  }, []);
+
+  const handleTriggerTestAlert = useCallback(() => {
+    const currentProfile = profileRef.current;
+    if (!currentProfile) return;
+    const now = Date.now();
+    const seedIdx = testAlertCycleRef.current++;
+    const res = pickNextAlertForPods(
+      bioLabStateRef.current.pods,
+      currentProfile.weatherMode,
+      now,
+      true,
+      seedIdx
+    );
+    if (!res.alert || res.triggeredPodIndex === null) {
+      const msg =
+        'Build at least 1 Pod in Door 1 Kitchen first so a Test Alert can target a Garden Pod!';
+      setBioLabHudOverride(msg);
+      workshopVoiceover.speakCustom(msg);
+      return;
+    }
+    workshopAudio.playPickup();
+    updateBioLabState((prev) => ({
+      ...prev,
+      pods: res.updatedPods,
+    }));
+    const msg = `Test Alert: ${res.alert.description}`;
+    setBioLabHudOverride(msg);
+    workshopVoiceover.speakCustom(msg);
+  }, [updateBioLabState]);
+
+  const handleCraftBioRemedy = useCallback(
+    (alertType: BioAlertType, ingredients: BioIngredientId[], targetPodIndex: 0 | 1 | 2) => {
+      const targetPod = bioLabStateRef.current.pods.find((p) => p.podIndex === targetPodIndex);
+      if (!targetPod) return;
+      const crafted = craftBioLabRemedy(alertType, ingredients, targetPod, Date.now());
+      if (!crafted) return;
+      workshopAudio.playSnapComplete();
+      updateBioLabState((prev) => ({
+        ...prev,
+        craftedRemedy: crafted,
+      }));
+      const msg = `${crafted.remedyName} crafted and glowing! Take it to ${crafted.targetCropName} in Pod ${crafted.targetPodIndex + 1} (${crafted.targetStructureLabel}) in Door 2 Garden.`;
+      setBioLabHudOverride(msg);
+      workshopVoiceover.speakCustom(msg);
+    },
+    [updateBioLabState]
+  );
+
+  const handleDiscardBioRemedy = useCallback(() => {
+    workshopAudio.playPickup();
+    updateBioLabState((prev) => ({
+      ...prev,
+      craftedRemedy: null,
+    }));
+    setBioLabHudOverride(null);
+  }, [updateBioLabState]);
+
+  const handleGoToGardenPod = useCallback((_podIndex: 0 | 1 | 2) => {
+    setBioLabOpen(false);
+    setElNinoHubOpen(false);
+    setCompostModalOpen(false);
+    setNowMs(Date.now());
+    sceneRef.current?.switchZone('garden', true);
+    setRackPanelTab('pods');
+    setRackPanelOpen(true);
+  }, []);
+
+  const handlePlantPodSeed = useCallback(
+    (podIndex: 0 | 1 | 2, cropId: CropId) => {
+      const crop = getCropById(cropId);
+      const currentProfile = profileRef.current;
+      if (!crop || !currentProfile) return;
+      const limit = Math.max(1, systemConfigRef.current.compostYieldCycleLimit);
+      if (currentProfile.compostYieldsSinceRefresh >= limit) {
+        const msg = `Your pods need fresh compost after ${limit} yields! Head to Door 3 Compost first.`;
+        setBioLabHudOverride(msg);
+        workshopVoiceover.speakCustom(msg);
+        return;
+      }
+      const target = bioLabStateRef.current.pods.find((p) => p.podIndex === podIndex);
+      if (!target || !target.structureType || target.cropId !== null) return;
+      const now = Date.now();
+      updateBioLabState((prev) => ({
+        ...prev,
+        pods: prev.pods.map((p) =>
+          p.podIndex === podIndex
+            ? {
+                ...p,
+                cropId,
+                plantedAtMs: now,
+                wateredAtMs: now,
+                healthPct: 100,
+              }
+            : p
+        ),
+      }));
+      workshopAudio.playPlanting();
+      setNowMs(now);
+      const msg = `Planted ${crop.name} in Pod ${podIndex + 1} (${STRUCTURE_LABELS[target.structureType]})! Keep water topped up from your JoJo tank.`;
+      setBioLabHudOverride(msg);
+    },
+    [updateBioLabState]
+  );
+
+  const handleWaterPod = useCallback(
+    (podIndex: 0 | 1 | 2) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile || currentProfile.jojoLitres < 3) return;
+      const target = bioLabStateRef.current.pods.find((p) => p.podIndex === podIndex);
+      if (!target || !target.structureType) return;
+      const now = Date.now();
+      const pumpEff = computeSolarTelemetry(
+        currentProfile.solar,
+        currentProfile.weatherMode
+      ).gardenPumpEfficiencyPct;
+      const live = computeTierLiveMetrics(
+        gardenPodToTierState(target),
+        now,
+        currentProfile.weatherMode,
+        currentProfile.shadeClothInstalled,
+        currentProfile.windbreakInstalled,
+        currentProfile.stormBraceInstalled,
+        systemConfigRef.current.maxHarvestHoursCap,
+        pumpEff
+      );
+      if (live.waterPct >= 95) return;
+
+      persistProfileUpdate((prev) => ({
+        ...prev,
+        jojoLitres: Math.max(0, prev.jojoLitres - 3),
+        litresSaved: prev.litresSaved + 9,
+      }));
+      updateBioLabState((prev) => ({
+        ...prev,
+        pods: prev.pods.map((p) =>
+          p.podIndex === podIndex ? { ...p, wateredAtMs: now } : p
+        ),
+      }));
+      workshopAudio.playPourAndBloom();
+      setNowMs(now);
+    },
+    [persistProfileUpdate, updateBioLabState]
+  );
+
+  const handleApplyPodRemedy = useCallback(
+    (podIndex: 0 | 1 | 2) => {
+      const remedy = bioLabStateRef.current.craftedRemedy;
+      if (!remedy || remedy.targetPodIndex !== podIndex) return;
+      const now = Date.now();
+      const res = applyRemedyToPod(bioLabStateRef.current.pods, remedy, now);
+      if (!res.applied) return;
+      workshopAudio.playPourAndBloom();
+      updateBioLabState((prev) => ({
+        ...prev,
+        pods: res.updatedPods,
+        craftedRemedy: null,
+      }));
+      setNowMs(now);
+      setBioLabHudOverride(res.resolutionMessage);
+      workshopVoiceover.speakCustom(res.resolutionMessage);
+    },
+    [updateBioLabState]
+  );
+
+  const handleHarvestPod = useCallback(
+    (podIndex: 0 | 1 | 2) => {
+      if (harvestInFlightPodsRef.current.has(podIndex)) return;
+      harvestInFlightPodsRef.current.add(podIndex);
+      try {
+        const now = Date.now();
+        const currentProfile = profileRef.current;
+        if (!currentProfile) return;
+        const target = bioLabStateRef.current.pods.find((p) => p.podIndex === podIndex);
+        if (!target || !target.structureType || !target.cropId) return;
+        const crop = getCropById(target.cropId);
+        if (!crop) return;
+
+        const maxCap = systemConfigRef.current.maxHarvestHoursCap;
+        const pumpEff = computeSolarTelemetry(
+          currentProfile.solar,
+          currentProfile.weatherMode
+        ).gardenPumpEfficiencyPct;
+        const live = computeTierLiveMetrics(
+          gardenPodToTierState(target),
+          now,
+          currentProfile.weatherMode,
+          currentProfile.shadeClothInstalled,
+          currentProfile.windbreakInstalled,
+          currentProfile.stormBraceInstalled,
+          maxCap,
+          pumpEff
+        );
+        if (!live.harvestReady) return;
+
+        const limit = Math.max(1, systemConfigRef.current.compostYieldCycleLimit);
+        const solarDustLimit = Math.max(1, systemConfigRef.current.solarDustYieldTriggerLimit);
+        const compEnabled = systemConfigRef.current.competitionTimerEnabled;
+        const startMs = competitionStartRef.current;
+        const elapsed = compEnabled && startMs !== null ? Math.max(500, now - startMs) : null;
+
+        const servingsGain = crop.servingsPerHarvest + target.yieldBoostServings;
+        const yieldQty = Math.max(1, Math.min(8, Math.round(servingsGain / 2)));
+
+        let updatedSnapshot: FarmerProfile | null = null;
+        let triggeredSolarDust = false;
+        let nextYieldCount = 0;
+
+        persistProfileUpdate((prev) => {
+          const nextSolarYields = Math.min(50, prev.solar.yieldsSinceClean + 1);
+          const shouldTriggerDust = prev.solar.step >= 3 && nextSolarYields >= solarDustLimit;
+          triggeredSolarDust = shouldTriggerDust;
+          const nextSolar: SolarProgressState = {
+            ...prev.solar,
+            yieldsSinceClean: nextSolarYields,
+            dustLevel: shouldTriggerDust ? 100 : prev.solar.dustLevel,
+          };
+          const nextBest =
+            elapsed !== null
+              ? prev.bestCompetitionMs == null
+                ? elapsed
+                : Math.min(prev.bestCompetitionMs, elapsed)
+              : prev.bestCompetitionMs ?? null;
+          nextYieldCount = Math.min(50, prev.compostYieldsSinceRefresh + 1);
+          updatedSnapshot = {
+            ...prev,
+            totalHarvestedCount: prev.totalHarvestedCount + 1,
+            foodServings: prev.foodServings + servingsGain,
+            compostYieldsSinceRefresh: nextYieldCount,
+            bestCompetitionMs: nextBest,
+            solar: nextSolar,
+          };
+          return updatedSnapshot;
+        });
+
+        updateBioLabState((prev) => ({
+          ...prev,
+          pods: prev.pods.map((p) =>
+            p.podIndex === podIndex
+              ? {
+                  ...p,
+                  cropId: null,
+                  plantedAtMs: null,
+                  wateredAtMs: now,
+                  yieldBoostServings: 0,
+                  activeAlert: null,
+                }
+              : p
+          ),
+        }));
+
+        if (!updatedSnapshot) return;
+        workshopAudio.playPourAndBloom();
+        const savedSnapshot: FarmerProfile = updatedSnapshot;
+
+        void recordStudentHarvest({
+          profile: savedSnapshot,
+          itemTitle: crop.name,
+          category: 'harvest_produce',
+          quantity: yieldQty,
+          growId: `${savedSnapshot.farmerKey.slice(0, 24)}_pod_${podIndex}`,
+        }).catch((err) => {
+          console.error('Failed to record Garden Pod harvest to Produce Store:', err);
+        });
+
+        if (elapsed !== null) {
+          void recordCompetitionRun({
+            profile: savedSnapshot,
+            elapsedMs: elapsed,
+            milestoneLabel: `Pod Harvest: ${crop.shortLabel}`,
+          }).catch((err) => {
+            console.error('Failed to record pod harvest competition run:', err);
+          });
+        }
+
+        const msg = triggeredSolarDust
+          ? `Harvested +${servingsGain} servings from Pod ${podIndex + 1}! Solar panels need wiping in Door 4 Solar Lab.`
+          : nextYieldCount >= limit
+            ? `Harvested +${servingsGain} servings from Pod ${podIndex + 1}! Refresh compost in Door 3 before replanting.`
+            : `Great harvest (+${servingsGain} servings) from Pod ${podIndex + 1}! Produce is live in the Store for Parent Portal & Pet Sanctuary.`;
+        setBioLabHudOverride(msg);
+        workshopVoiceover.speakCustom(msg);
+      } finally {
+        harvestInFlightPodsRef.current.delete(podIndex);
+      }
+    },
+    [persistProfileUpdate, updateBioLabState]
+  );
+
+  const handleClearPod = useCallback(
+    (podIndex: 0 | 1 | 2) => {
+      workshopAudio.playPickup();
+      updateBioLabState((prev) => ({
+        ...prev,
+        pods: prev.pods.map((p) =>
+          p.podIndex === podIndex ? createEmptyGardenPod(podIndex) : p
+        ),
+        craftedRemedy:
+          prev.craftedRemedy && prev.craftedRemedy.targetPodIndex === podIndex
+            ? null
+            : prev.craftedRemedy,
+      }));
+      setBioLabHudOverride(`Pod ${podIndex + 1} cleared and open for a new Kitchen build!`);
+    },
+    [updateBioLabState]
+  );
+
+  const currentStep = getBuildStepDef(hudState.stepId, hudState.kitchenBuildOption);
+  const activePodAlertForHud = bioLabState.pods.find((p) => p.activeAlert !== null) ?? null;
+  const hudInstructionText = useMemo(() => {
+    if (bioLabHudOverride) return bioLabHudOverride;
+    if (voiceover.active && !voiceover.hideText && voiceover.text) {
+      return voiceover.text;
+    }
+    if (bioLabState.craftedRemedy) {
+      return `${bioLabState.craftedRemedy.remedyName} is crafted and glowing! Go to Door 2 Garden → Pod ${bioLabState.craftedRemedy.targetPodIndex + 1} (${bioLabState.craftedRemedy.targetStructureLabel}) for ${bioLabState.craftedRemedy.targetCropName}.`;
+    }
+    if (activePodAlertForHud?.activeAlert) {
+      return `${activePodAlertForHud.activeAlert.description} Open 5 Bio Lab to follow the glowing ingredient orbs.`;
+    }
+    if (hudState.activeZone === 'kitchen') {
+      return `${currentStep.title}: ${currentStep.instruction}`;
+    }
+    if (hudState.activeZone === 'garden') {
+      const occupied = bioLabState.pods.filter((p) => p.structureType !== null).length;
+      return `Outdoor Garden Pods (${occupied}/3 placed). Open Garden Pods to plant from 10 El Niño seeds, water from JoJo, or resolve alerts in 5 Bio Lab.`;
+    }
+    if (hudState.activeZone === 'compost') {
+      return 'Door 3 Compost & Moisture Shield: Build a 2L drip bottle, layer a 2:1 Browns-to-Greens compost pile, and fit mulch collars.';
+    }
+    return 'Door 4 Solar Lab: Assemble your PVC solar stand, test Series/Parallel wiring, and aim for 90%+ Optimal Solar Capture.';
+  }, [
+    bioLabHudOverride,
+    voiceover.active,
+    voiceover.hideText,
+    voiceover.text,
+    bioLabState.craftedRemedy,
+    activePodAlertForHud,
+    hudState.activeZone,
+    currentStep.title,
+    currentStep.instruction,
+    bioLabState.pods,
+  ]);
   const isKitchenComplete = hudState.activeZone === 'kitchen' && hudState.stepId === 'COMPLETE';
-  const hasReadyPipe = farmerProfile?.kitchenStep === 'COMPLETE' || hudState.stepId === 'COMPLETE';
+  const isRoom1Finished =
+    farmerProfile?.kitchenStep === 'COMPLETE' || hudState.stepId === 'COMPLETE';
+  const hasReadyPipe = isRoom1Finished && hudState.kitchenBuildOption === 'horizontal';
+  const hasReadyTower = isRoom1Finished && hudState.kitchenBuildOption === 'tower';
   const isDoorTarget =
     (hudState.activeZone === 'garden' &&
       (hudState.gardenTarget === 'kitchen_door' ||
@@ -1693,9 +2741,11 @@ export function App() {
         hudState.gardenTarget === 'kitchen_door' ||
         hudState.gardenTarget === 'solar_door'
         ? dualActionLabel
-        : hudState.rackBuildSession && hudState.rackBuildSession.activeRackIndex !== null
+        : (hudState.verticalRackBuildSession &&
+              hudState.verticalRackBuildSession.activeSlotIndex !== null) ||
+            (hudState.rackBuildSession && hudState.rackBuildSession.activeRackIndex !== null)
           ? hudState.targetLabel
-          : 'Walk to Rack, JoJo or Doors'
+          : 'Walk to Racks, JoJo or Doors'
       : hudState.targetLabel;
 
   return (
@@ -1730,7 +2780,7 @@ export function App() {
             gradeTier={gradeTier}
             muted={muted}
             farmerName={farmerProfile.farmerName}
-            readyPipeCount={hasReadyPipe ? 1 : 0}
+            readyPipeCount={isRoom1Finished ? 1 : 0}
             jojoLitres={farmerProfile.jojoLitres}
             weatherMode={farmerProfile.weatherMode}
             shadeClothInstalled={farmerProfile.shadeClothInstalled}
@@ -1739,6 +2789,7 @@ export function App() {
             tiers={farmerProfile.tiers}
             rackSize={farmerProfile.rackSize}
             builtRacksCount={farmerProfile.builtRacks.filter((b) => b.rackIndex < farmerProfile.rackSize).length}
+            verticalRacks={farmerProfile.verticalRacks}
             ecoBuilderPoints={farmerProfile.ecoBuilderPoints}
             door3={farmerProfile.door3}
             compostYieldsSinceRefresh={farmerProfile.compostYieldsSinceRefresh}
@@ -1761,18 +2812,28 @@ export function App() {
             }}
             onToggleCompostDropdown={() => setCompostDropdownOpen((v) => !v)}
             onSelectGrade={handleSelectGrade}
+            onSelectKitchenBuildOption={handleSelectKitchenBuildOption}
             onSwitchZone={handleSwitchZone}
             onReplayVoiceover={handleReplayVoiceover}
             onToggleMute={handleToggleMute}
             onToggleCutaway={handleToggleCutaway}
             onReset={handleReset}
             onOpenWickExplainer={() => setWickModalOpen(true)}
-            onOpenRackManager={() => {
+            onOpenRackManager={(initialTab?: 'pods' | 'horizontal' | 'vertical') => {
               setNowMs(Date.now());
               setElNinoHubOpen(false);
+              setBioLabOpen(false);
+              setRackPanelTab(
+                initialTab === 'vertical'
+                  ? 'vertical'
+                  : initialTab === 'horizontal'
+                    ? 'horizontal'
+                    : 'pods'
+              );
               setRackPanelOpen(true);
             }}
             onOpenRackWorkbench={() => handleOpenRackWorkbench()}
+            onOpenVerticalRackWorkbench={() => handleOpenVerticalRackWorkbench()}
             onOpenElNinoHub={() => {
               setRackPanelOpen(false);
               setElNinoHubOpen(true);
@@ -1782,6 +2843,14 @@ export function App() {
               setCompostModalOpen(true);
             }}
             onOpenAdminDocs={() => setDocsModalOpen(true)}
+            gardenPods={bioLabState.pods}
+            craftedRemedy={bioLabState.craftedRemedy}
+            bioLabOpen={bioLabOpen}
+            onOpenBioLab={handleOpenBioLab}
+            crisisStatus={crisisStatus}
+            onTriggerTestAlert={handleTriggerTestAlert}
+            hudInstructionText={hudInstructionText}
+            profESpeaking={voiceover.speaking}
             leaderboardOpen={leaderboardOpen}
             onToggleLeaderboard={() => setLeaderboardOpen((v) => !v)}
             onLogout={handleLogout}
@@ -1807,7 +2876,7 @@ export function App() {
           {hudState.activeZone === 'compost' && !hudState.isBusy && (
             <>
               {hudState.compostTarget === 'drip_bench' && farmerProfile.door3.dripStep === 0 && (
-                <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-1.5 rounded-xl bg-slate-950/90 border border-sky-500/45 px-2.5 py-1.5 shadow-lg">
+                <div className="fixed bottom-28 sm:bottom-24 left-1/2 -translate-x-1/2 z-20 w-[min(94vw,36rem)] sm:w-auto flex flex-wrap items-center justify-center gap-1.5 rounded-xl bg-slate-950/90 border border-sky-500/45 px-2.5 py-1.5 shadow-lg">
                   <span className="text-[11px] font-mono text-sky-300 px-1">Pick 2L Bottle:</span>
                   {DRIP_BOTTLE_OPTIONS.map((b) => (
                     <button
@@ -1823,7 +2892,7 @@ export function App() {
               )}
 
               {hudState.compostTarget === 'compost_bay' && farmerProfile.door3.compostStep === 0 && (
-                <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-1.5 rounded-xl bg-slate-950/90 border border-emerald-500/45 px-2.5 py-1.5 shadow-lg">
+                <div className="fixed bottom-28 sm:bottom-24 left-1/2 -translate-x-1/2 z-20 w-[min(94vw,36rem)] sm:w-auto flex flex-wrap items-center justify-center gap-1.5 rounded-xl bg-slate-950/90 border border-emerald-500/45 px-2.5 py-1.5 shadow-lg">
                   <span className="text-[11px] font-mono text-emerald-300 px-1">Pick Container:</span>
                   {COMPOST_CONTAINER_OPTIONS.map((c) => (
                     <button
@@ -1841,7 +2910,7 @@ export function App() {
               {hudState.compostTarget === 'compost_bay' &&
                 farmerProfile.door3.compostStep >= 6 &&
                 farmerProfile.compostYieldsSinceRefresh >= systemConfig.compostYieldCycleLimit && (
-                  <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 rounded-xl bg-amber-950/95 border border-amber-400 px-3 py-2 shadow-lg">
+                  <div className="fixed bottom-28 sm:bottom-24 left-1/2 -translate-x-1/2 z-20 w-[min(94vw,36rem)] sm:w-auto flex flex-wrap items-center justify-center gap-2 rounded-xl bg-amber-950/95 border border-amber-400 px-3 py-2 shadow-lg">
                     <span className="text-xs font-semibold text-amber-200">
                       Rack compost depleted after {systemConfig.compostYieldCycleLimit} yields!
                     </span>
@@ -1856,7 +2925,7 @@ export function App() {
                 )}
 
               {hudState.compostTarget === 'mulch_bench' && farmerProfile.door3.mulchStep === 0 && (
-                <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-1.5 rounded-xl bg-slate-950/90 border border-amber-500/45 px-2.5 py-1.5 shadow-lg">
+                <div className="fixed bottom-28 sm:bottom-24 left-1/2 -translate-x-1/2 z-20 w-[min(94vw,36rem)] sm:w-auto flex flex-wrap items-center justify-center gap-1.5 rounded-xl bg-slate-950/90 border border-amber-500/45 px-2.5 py-1.5 shadow-lg">
                   <span className="text-[11px] font-mono text-amber-300 px-1">Pick Shield:</span>
                   {MULCH_OPTIONS.map((m) => (
                     <button
@@ -1884,15 +2953,22 @@ export function App() {
               const selectedMat = getRackMaterialById(sess.materialId);
               const drainsDoneCount = sess.drainsDone.filter(Boolean).length;
               const isDoorTargetActive =
-                hudState.gardenTarget === 'kitchen_door' || hudState.gardenTarget === 'compost_door';
-              if (isDoorTargetActive) return null;
+                hudState.gardenTarget === 'kitchen_door' ||
+                hudState.gardenTarget === 'compost_door' ||
+                hudState.gardenTarget === 'solar_door';
+              if (
+                isDoorTargetActive ||
+                (hudState.gardenTarget === 'vertical_racks' && sess.step === 1)
+              ) {
+                return null;
+              }
 
               if (sess.step === 1) {
                 const coopPresets = Array.from(
                   new Set([farmerProfile.farmerName, 'Teammate 2', 'Teammate 3'])
                 );
                 return (
-                  <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-20 w-[min(92vw,44rem)] rounded-2xl bg-slate-950/92 border border-amber-500/45 px-3 py-2.5 shadow-2xl space-y-2">
+                  <div className="fixed bottom-28 sm:bottom-24 left-1/2 -translate-x-1/2 z-20 w-[min(92vw,44rem)] rounded-2xl bg-slate-950/92 border border-amber-500/45 px-3 py-2.5 shadow-2xl space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono font-bold text-amber-300 uppercase">
@@ -1971,7 +3047,7 @@ export function App() {
 
               if (sess.step === 5) {
                 return (
-                  <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-3 rounded-xl bg-slate-950/92 border border-emerald-400 px-3.5 py-2 shadow-2xl">
+                  <div className="fixed bottom-28 sm:bottom-24 left-1/2 -translate-x-1/2 z-20 w-[min(94vw,38rem)] sm:w-auto flex flex-wrap items-center justify-center gap-3 rounded-xl bg-slate-950/92 border border-emerald-400 px-3.5 py-2 shadow-2xl">
                     <div className="text-xs text-slate-100">
                       <span className="font-mono font-bold text-emerald-300">
                         Rack {rackIdx + 1}/{farmerProfile.rackSize} Complete ·
@@ -2005,7 +3081,7 @@ export function App() {
                       : `Step 4/5 Waterproof Liner (0/1): Aim at center mark & hold E / Action`;
 
               return (
-                <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-2.5 rounded-xl bg-slate-950/90 border border-amber-400/55 px-3 py-1.5 shadow-lg max-w-[90vw]">
+                <div className="fixed bottom-28 sm:bottom-24 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-2.5 rounded-xl bg-slate-950/90 border border-amber-400/55 px-3 py-1.5 shadow-lg max-w-[92vw]">
                   <span className="text-xs font-semibold text-amber-100 tabular-nums">
                     Rack {rackIdx + 1}/{farmerProfile.rackSize} · {stepInstruction}
                   </span>
@@ -2015,6 +3091,173 @@ export function App() {
                     className="text-[11px] font-mono text-slate-400 hover:text-amber-300 underline cursor-pointer whitespace-nowrap shrink-0"
                   >
                     Demo Skip
+                  </button>
+                </div>
+              );
+            })()}
+
+          {/* Compact Non-Blocking 3D Vertical Tower 3-Rack Assembly & Drill Bar */}
+          {hudState.activeZone === 'garden' &&
+            !hudState.isBusy &&
+            !rackPanelOpen &&
+            !elNinoHubOpen &&
+            hudState.verticalRackBuildSession &&
+            hudState.verticalRackBuildSession.activeSlotIndex !== null && (() => {
+              const vsess = hudState.verticalRackBuildSession!;
+              const slotIdx = vsess.activeSlotIndex!;
+              const selectedMat = getRackMaterialById(vsess.materialId);
+              const baseDoneCount = vsess.baseRailsDone.filter(Boolean).length;
+              const collarDoneCount = vsess.collarBracesDone.filter(Boolean).length;
+              const anchorsDoneCount = vsess.anchorsDone.filter(Boolean).length;
+              const isDoorTargetActive =
+                hudState.gardenTarget === 'kitchen_door' ||
+                hudState.gardenTarget === 'compost_door' ||
+                hudState.gardenTarget === 'solar_door';
+              if (isDoorTargetActive) return null;
+
+              if (vsess.step === 1) {
+                const coopPresets = Array.from(
+                  new Set([farmerProfile.farmerName, 'Teammate 2', 'Teammate 3'])
+                );
+                return (
+                  <div className="fixed bottom-28 sm:bottom-24 left-1/2 -translate-x-1/2 z-20 w-[min(94vw,44rem)] rounded-2xl bg-slate-950/92 border border-emerald-500/55 px-3 py-2.5 shadow-2xl space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-bold text-emerald-300 uppercase">
+                          3D Vertical Rack V{slotIdx + 1}/3 · Step 1/5 Material
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {coopPresets.map((name) => (
+                            <button
+                              key={name}
+                              type="button"
+                              onClick={() => setRackBuilderName(name)}
+                              className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border cursor-pointer whitespace-nowrap shrink-0 ${
+                                rackBuilderName === name
+                                  ? 'bg-emerald-600 text-white border-emerald-400'
+                                  : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
+                              }`}
+                            >
+                              {name}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => sceneRef.current?.quickBuildActiveVerticalRack()}
+                          className="text-[11px] font-mono text-slate-400 hover:text-amber-300 underline cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          Quick-Build / Demo Skip
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => sceneRef.current?.cancel3DVerticalRackBuild()}
+                          className="text-[11px] font-mono text-slate-400 hover:text-white cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {RACK_MATERIAL_CATALOG.map((mat) => {
+                        const active = vsess.materialId === mat.id;
+                        const recyclable = mat.category === 'recyclable';
+                        return (
+                          <button
+                            key={mat.id}
+                            type="button"
+                            onClick={() => sceneRef.current?.set3DVerticalRackMaterial(mat.id)}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                              active
+                                ? recyclable
+                                  ? 'bg-emerald-600 text-white border-emerald-300'
+                                  : 'bg-sky-600 text-white border-sky-300'
+                                : 'bg-slate-900 text-slate-200 border-slate-700 hover:border-slate-500'
+                            }`}
+                          >
+                            {mat.shortName}
+                            {recyclable ? ` +${mat.ecoPoints}` : ''}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800/80 text-[11px]">
+                      <div className="text-slate-300 leading-snug min-w-0 flex-1">
+                        <span className={selectedMat.category === 'recyclable' ? 'text-emerald-300 font-semibold' : 'text-sky-300 font-semibold'}>
+                          {selectedMat.name}:
+                        </span>{' '}
+                        {selectedMat.sustainabilityTip} ·{' '}
+                        <span className="text-slate-400">{selectedMat.costSavingTip}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => sceneRef.current?.begin3DVerticalRackAssemblyStep2()}
+                        className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        Start 3D Build →
+                      </button>
+                    </div>
+                  </div>
+                );
+              }
+
+              if (vsess.step === 5) {
+                return (
+                  <div className="fixed bottom-28 sm:bottom-24 left-1/2 -translate-x-1/2 z-20 w-[min(94vw,38rem)] sm:w-auto flex flex-wrap items-center justify-center gap-3 rounded-xl bg-slate-950/92 border border-emerald-400 px-3.5 py-2 shadow-2xl">
+                    <div className="text-xs text-slate-100">
+                      <span className="font-mono font-bold text-emerald-300">
+                        Vertical Rack V{slotIdx + 1}/3 Complete ·
+                      </span>{' '}
+                      <span>{selectedMat.shortName}</span>
+                      {selectedMat.category === 'recyclable' && (
+                        <span className="text-emerald-300 font-mono font-bold ml-1.5">
+                          +{selectedMat.ecoPoints} Eco-Builder pts
+                        </span>
+                      )}
+                      <span className="text-slate-400 ml-1.5">by {rackBuilderName}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => sceneRef.current?.confirmCurrentVerticalRackPlacement()}
+                      className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Confirm &amp; Place Vertical Rack V{slotIdx + 1}
+                    </button>
+                  </div>
+                );
+              }
+
+              const stepInstruction =
+                vsess.step === 2
+                  ? `Step 2/5 Base Rails (${baseDoneCount}/2): Aim crosshair at yellow bolts & hold E / Action`
+                  : vsess.step === 3
+                    ? `Step 3/5 Collar Braces (${collarDoneCount}/2): Aim crosshair at collar rings & hold E / Action`
+                    : anchorsDoneCount < 2
+                      ? `Step 4/5 Anchor Bolts (${anchorsDoneCount}/2): Aim & hold E / Action to drill`
+                      : `Step 4/5 Sump Tray (0/1): Aim at base tray mark & hold E / Action`;
+
+              return (
+                <div className="fixed bottom-28 sm:bottom-24 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-2.5 rounded-xl bg-slate-950/90 border border-emerald-400/55 px-3 py-1.5 shadow-lg max-w-[92vw]">
+                  <span className="text-xs font-semibold text-emerald-100 tabular-nums">
+                    Vertical Rack V{slotIdx + 1}/3 · {stepInstruction}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => sceneRef.current?.quickBuildActiveVerticalRack()}
+                    className="text-[11px] font-mono text-slate-400 hover:text-amber-300 underline cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Demo Skip
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => sceneRef.current?.cancel3DVerticalRackBuild()}
+                    className="text-[11px] font-mono text-slate-400 hover:text-white cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Cancel
                   </button>
                 </div>
               );
@@ -2067,9 +3310,10 @@ export function App() {
         />
       )}
 
-      {/* Interactive Capillary Wick & Air-Gap Cross-Section Modal */}
+      {/* Interactive Passive Self-Watering Diagram Modal (Vertical Tower & Flat Pipe) */}
       <WickExplainerModal
         open={wickModalOpen}
+        buildOption={hudState.kitchenBuildOption}
         onClose={() => setWickModalOpen(false)}
       />
 
@@ -2080,15 +3324,18 @@ export function App() {
         onClose={() => setDocsModalOpen(false)}
       />
 
-      {/* Vertical Hydroponic Rack Stand (Separated from El Niño Defense & Compost) */}
+      {/* Garden Rack Manager (Vertical Towers 3 Racks + Original PVC Pipe Rack) */}
       {farmerProfile && (
         <GardenRackPanel
           open={rackPanelOpen}
+          initialTab={rackPanelTab}
           rackSize={farmerProfile.rackSize}
           tiers={farmerProfile.tiers}
           builtRacks={farmerProfile.builtRacks}
+          verticalRacks={farmerProfile.verticalRacks}
           ecoBuilderPoints={farmerProfile.ecoBuilderPoints}
           hasReadyPipe={hasReadyPipe}
+          hasReadyTower={hasReadyTower}
           totalHarvestedCount={farmerProfile.totalHarvestedCount}
           jojoLitres={farmerProfile.jojoLitres}
           shadeClothInstalled={farmerProfile.shadeClothInstalled}
@@ -2112,11 +3359,55 @@ export function App() {
           onWaterTier={handleWaterTier}
           onHarvestTier={handleHarvestTier}
           onBuildAnotherPipe={handleBuildAnotherPipe}
+          onOpenVerticalRackWorkbench={handleOpenVerticalRackWorkbench}
+          onDeployVerticalTower={handleDeployVerticalTower}
+          onPlantVerticalSeed={handlePlantVerticalSeed}
+          onWaterVerticalRack={handleWaterVerticalRack}
+          onHarvestVerticalRack={handleHarvestVerticalRack}
+          onBuildVerticalTowerInKitchen={handleBuildVerticalTowerInKitchen}
           onOpenElNinoHub={() => {
             setRackPanelOpen(false);
             setElNinoHubOpen(true);
           }}
           onSwitchToCompost={() => handleGuideToDoor('compost')}
+          gardenPods={bioLabState.pods}
+          craftedRemedy={bioLabState.craftedRemedy}
+          onPlantPodSeed={handlePlantPodSeed}
+          onWaterPod={handleWaterPod}
+          onApplyPodRemedy={handleApplyPodRemedy}
+          onHarvestPod={handleHarvestPod}
+          onClearPod={handleClearPod}
+          onOpenBioLab={() => handleOpenBioLab()}
+          onBuildPodInKitchen={(opt) =>
+            opt === 'tower' ? handleBuildVerticalTowerInKitchen() : handleBuildAnotherPipe()
+          }
+        />
+      )}
+
+      {/* Door 5: Bio Lab Remedy Crafting & Guided Glowing Orbs */}
+      {farmerProfile && (
+        <BioLabModal
+          open={bioLabOpen}
+          pods={bioLabState.pods}
+          craftedRemedy={bioLabState.craftedRemedy}
+          crisisStatus={crisisStatus}
+          hudGuidanceText={hudInstructionText}
+          profESpeaking={voiceover.speaking}
+          onClose={() => setBioLabOpen(false)}
+          onHudGuidance={(text) => setBioLabHudOverride(text)}
+          onTriggerTestAlert={handleTriggerTestAlert}
+          onCraftRemedy={handleCraftBioRemedy}
+          onDiscardRemedy={handleDiscardBioRemedy}
+          onGoToGardenPod={handleGoToGardenPod}
+        />
+      )}
+
+      {/* Lean Safety Checklist Gate */}
+      {farmerProfile && (
+        <SafetyChecklistGate
+          open={!bioLabState.safetyChecklistDone}
+          farmerName={farmerProfile.farmerName}
+          onComplete={handleCompleteSafetyChecklist}
         />
       )}
 
@@ -2143,6 +3434,7 @@ export function App() {
           onOpenRackManager={() => {
             setNowMs(Date.now());
             setElNinoHubOpen(false);
+            setRackPanelTab('pods');
             setRackPanelOpen(true);
           }}
           onSwitchToCompost={() => handleGuideToDoor('compost')}
