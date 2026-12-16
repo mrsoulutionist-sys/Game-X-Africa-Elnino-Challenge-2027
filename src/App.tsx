@@ -13,13 +13,12 @@ import { FarmerLoginOverlay } from './components/FarmerLoginOverlay';
 import { GardenRackPanel, type GardenRackPanelTab } from './components/GardenRackPanel';
 import { LeaderboardModal } from './components/LeaderboardModal';
 import { ParentPortal } from './components/ParentPortal';
+import { PwaInstallPrompt } from './components/PwaInstallPrompt';
 import { SafetyChecklistGate } from './components/SafetyChecklistGate';
 import { SolarWorkshopPanel } from './components/SolarWorkshopPanel';
 import { WickExplainerModal } from './components/WickExplainerModal';
 import { WorkshopHud } from './components/WorkshopHud';
 import {
-  BANNER_DISPLAY_DURATION_MS,
-  BANNER_INTERVAL_MS,
   claimOrLoginAdmin,
   claimOrLoginAdminWithEmail,
   DEFAULT_SYSTEM_CONFIG,
@@ -29,11 +28,16 @@ import {
   subscribeToSystemConfig,
   type AdminDocumentRecord,
   type AdminProfile,
-  type BannerStage,
-  type ChallengeBannerItem,
   type EmailAdminAuthPayload,
   type SystemConfigState,
 } from './firebase/adminService';
+import {
+  loadInstallBannerDismissed,
+  parseInitialNotificationDeepLink,
+  saveInstallBannerDismissed,
+  usePwaNotifications,
+  type NotificationDeepLink,
+} from './pwa/usePwaNotifications';
 import {
   clearActiveSession,
   formatAuthErrorMessage,
@@ -234,8 +238,6 @@ export function App() {
   const [leaderboardOpen, setLeaderboardOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [crisisClockMs, setCrisisClockMs] = useState(() => Date.now());
-  const [bannerVisible, setBannerVisible] = useState(false);
-  const [bannerIndex, setBannerIndex] = useState(0);
   const optimalChimePlayedRef = useRef(false);
   const harvestInFlightTiersRef = useRef<Set<number>>(new Set());
   const harvestInFlightVerticalRef = useRef<Set<VerticalRackSlotIndex>>(new Set());
@@ -249,6 +251,33 @@ export function App() {
   const autoTransferInFlightRef = useRef(false);
   const testAlertCycleRef = useRef(0);
   const transferCompletedKitchenBuildRef = useRef<(opt?: KitchenBuildOption) => void>(() => {});
+  const [pwaPromptDismissed, setPwaPromptDismissed] = useState<boolean>(() =>
+    loadInstallBannerDismissed()
+  );
+  const [pwaPromptForcedOpen, setPwaPromptForcedOpen] = useState(false);
+  const pendingDeepLinkRef = useRef<NotificationDeepLink | null>(
+    parseInitialNotificationDeepLink()
+  );
+  const lastNotifiedCrisisDayRef = useRef<string | null>(null);
+  const lastNotifiedHarvestKeyRef = useRef<string>('');
+
+  const handleNotificationNavigate = useCallback((link: NotificationDeepLink) => {
+    if (!profileRef.current) {
+      pendingDeepLinkRef.current = link;
+      return;
+    }
+    setRackPanelOpen(false);
+    setElNinoHubOpen(false);
+    setCompostModalOpen(false);
+    setDocsModalOpen(false);
+    setLeaderboardOpen(false);
+    setBioLabOpen(link.openBioLab);
+    sceneRef.current?.switchZone(link.zone, true);
+  }, []);
+
+  const pwa = usePwaNotifications({
+    onNotificationNavigate: handleNotificationNavigate,
+  });
 
   useEffect(() => {
     profileRef.current = farmerProfile;
@@ -800,6 +829,15 @@ export function App() {
     const msg = `${res.alert.description} Click 5 Bio Lab to follow the glowing ingredient orbs.`;
     setBioLabHudOverride(msg);
     workshopVoiceover.speakCustom(msg);
+    void pwa.showSystemNotification({
+      title: `Emberward · ${res.alert.title}`,
+      body: `Pod ${res.triggeredPodIndex + 1}: ${res.alert.description} Tap to open 5 Bio Lab.`,
+      zone: 'biolab',
+      openBioLab: true,
+      alertType: res.alert.alertType,
+      tag: `pod-alert-${res.alert.id}`,
+      requireInteraction: true,
+    });
   }, [
     farmerProfile,
     bioLabState.safetyChecklistDone,
@@ -808,7 +846,42 @@ export function App() {
     bioLabState.lastAutoAlertAtMs,
     crisisClockMs,
     updateBioLabState,
+    pwa.showSystemNotification,
   ]);
+
+  // Apply cold-launch notification deep-link (?zone=...&openBioLab=1) once farmer session is ready
+  useEffect(() => {
+    if (!farmerProfile || !pendingDeepLinkRef.current) return;
+    const link = pendingDeepLinkRef.current;
+    pendingDeepLinkRef.current = null;
+    if (window.location.search) {
+      try {
+        const cleanUrl = `${window.location.pathname}${window.location.hash}`;
+        window.history.replaceState({}, '', cleanUrl);
+      } catch {
+        // ignore history errors
+      }
+    }
+    const timer = window.setTimeout(() => {
+      handleNotificationNavigate(link);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [farmerProfile?.farmerKey, handleNotificationNavigate]);
+
+  // Notify once per day when the 15:00–19:00 Crisis & Harvest Window becomes active
+  useEffect(() => {
+    if (!farmerProfile || !crisisStatus.isActiveWindow) return;
+    const nowDate = new Date(crisisClockMs);
+    const dayKey = `${farmerProfile.farmerKey}_${nowDate.getFullYear()}-${nowDate.getMonth() + 1}-${nowDate.getDate()}`;
+    if (lastNotifiedCrisisDayRef.current === dayKey) return;
+    lastNotifiedCrisisDayRef.current = dayKey;
+    void pwa.showSystemNotification({
+      title: 'Emberward · 15:00–19:00 Window Active',
+      body: 'Crisis & Harvest Window is open! Check your Garden Pods and 5 Bio Lab for live alerts.',
+      zone: 'garden',
+      tag: 'crisis-window-active',
+    });
+  }, [farmerProfile?.farmerKey, crisisStatus.isActiveWindow, crisisClockMs, pwa.showSystemNotification]);
 
   useEffect(() => {
     if (!rackPanelOpen && !rackDropdownOpen && hudState.activeZone !== 'garden' && !hasActiveCrops) {
@@ -835,124 +908,89 @@ export function App() {
     [farmerProfile?.solar, farmerProfile?.weatherMode]
   );
 
-  const eligibleBanners = useMemo(() => {
-    if (!farmerProfile) return [];
-    const activeStages = new Set<BannerStage>([
-      'all',
-      hudState.activeZone === 'biolab' ? 'garden' : hudState.activeZone,
-    ]);
-    const limit = Math.max(1, systemConfig.compostYieldCycleLimit);
-    if (farmerProfile.compostYieldsSinceRefresh >= limit) {
-      activeStages.add('compost_needed');
-    }
-    if (farmerProfile.solar.dustLevel > 0) {
-      activeStages.add('solar_maintenance');
-    }
-    const anyHarvestReady =
-      farmerProfile.tiers.some(
-        (t) =>
-          computeTierLiveMetrics(
-            t,
-            nowMs,
-            farmerProfile.weatherMode,
-            farmerProfile.shadeClothInstalled,
-            farmerProfile.windbreakInstalled,
-            farmerProfile.stormBraceInstalled,
-            systemConfig.maxHarvestHoursCap,
-            solarTelemetry.gardenPumpEfficiencyPct
-          ).harvestReady
-      ) ||
-      farmerProfile.verticalRacks.some(
-        (v) =>
-          computeTierLiveMetrics(
-            verticalRackToTierState(v),
-            nowMs,
-            farmerProfile.weatherMode,
-            farmerProfile.shadeClothInstalled,
-            farmerProfile.windbreakInstalled,
-            farmerProfile.stormBraceInstalled,
-            systemConfig.maxHarvestHoursCap,
-            solarTelemetry.gardenPumpEfficiencyPct
-          ).harvestReady
-      ) ||
-      bioLabState.pods.some(
-        (pod) =>
-          computeTierLiveMetrics(
-            gardenPodToTierState(pod),
-            nowMs,
-            farmerProfile.weatherMode,
-            farmerProfile.shadeClothInstalled,
-            farmerProfile.windbreakInstalled,
-            farmerProfile.stormBraceInstalled,
-            systemConfig.maxHarvestHoursCap,
-            solarTelemetry.gardenPumpEfficiencyPct
-          ).harvestReady
+  // Monitor crop maturity across Garden Pods, PVC Racks, and Vertical Towers to fire a single harvest-ready OS notification
+  const readyHarvestSignature = useMemo(() => {
+    if (!farmerProfile) return { key: '', label: '' };
+    const readyNames: string[] = [];
+    const keys: string[] = [];
+
+    farmerProfile.tiers.forEach((t, idx) => {
+      if (!t.cropId) return;
+      const m = computeTierLiveMetrics(
+        t,
+        nowMs,
+        farmerProfile.weatherMode,
+        farmerProfile.shadeClothInstalled,
+        farmerProfile.windbreakInstalled,
+        farmerProfile.stormBraceInstalled,
+        systemConfig.maxHarvestHoursCap,
+        solarTelemetry.gardenPumpEfficiencyPct
       );
-    if (anyHarvestReady) {
-      activeStages.add('harvest_ready');
-    }
-
-    const stagePriority = (stage: BannerStage): number => {
-      if (stage === 'solar_maintenance' || stage === 'compost_needed' || stage === 'harvest_ready') {
-        return 0;
+      if (m.harvestReady) {
+        keys.push(`t${idx}:${t.plantedAtMs ?? 0}`);
+        readyNames.push(getCropById(t.cropId)?.shortLabel ?? 'Crop');
       }
-      if (stage === hudState.activeZone) return 1;
-      return 2;
-    };
+    });
 
-    return systemConfig.banners
-      .filter((b) => b.active && activeStages.has(b.stage))
-      .sort((a, b) => stagePriority(a.stage) - stagePriority(b.stage));
+    farmerProfile.verticalRacks.forEach((v) => {
+      if (!v.cropId) return;
+      const m = computeTierLiveMetrics(
+        verticalRackToTierState(v),
+        nowMs,
+        farmerProfile.weatherMode,
+        farmerProfile.shadeClothInstalled,
+        farmerProfile.windbreakInstalled,
+        farmerProfile.stormBraceInstalled,
+        systemConfig.maxHarvestHoursCap,
+        solarTelemetry.gardenPumpEfficiencyPct
+      );
+      if (m.harvestReady) {
+        keys.push(`v${v.slotIndex}:${v.plantedAtMs ?? 0}`);
+        readyNames.push(getCropById(v.cropId)?.shortLabel ?? 'Crop');
+      }
+    });
+
+    bioLabState.pods.forEach((pod) => {
+      if (!pod.cropId) return;
+      const m = computeTierLiveMetrics(
+        gardenPodToTierState(pod),
+        nowMs,
+        farmerProfile.weatherMode,
+        farmerProfile.shadeClothInstalled,
+        farmerProfile.windbreakInstalled,
+        farmerProfile.stormBraceInstalled,
+        systemConfig.maxHarvestHoursCap,
+        solarTelemetry.gardenPumpEfficiencyPct
+      );
+      if (m.harvestReady) {
+        keys.push(`p${pod.podIndex}:${pod.plantedAtMs ?? 0}`);
+        readyNames.push(getCropById(pod.cropId)?.shortLabel ?? 'Crop');
+      }
+    });
+
+    return {
+      key: keys.join('|'),
+      label: readyNames.slice(0, 3).join(', '),
+    };
   }, [
     farmerProfile,
-    hudState.activeZone,
-    systemConfig.banners,
-    systemConfig.compostYieldCycleLimit,
+    nowMs,
     systemConfig.maxHarvestHoursCap,
     solarTelemetry.gardenPumpEfficiencyPct,
     bioLabState.pods,
-    nowMs,
   ]);
 
-  const eligibleBannerKey = eligibleBanners
-    .map((b) => `${b.id}:${b.text}:${b.style}:${b.stage}`)
-    .join('|');
-
   useEffect(() => {
-    if (!farmerProfile || eligibleBanners.length === 0) {
-      setBannerVisible(false);
-      setBannerIndex(0);
-      return;
-    }
-
-    setBannerIndex(0);
-    setBannerVisible(true);
-
-    let hideTimer: number | null = null;
-    const scheduleHide = () => {
-      if (hideTimer !== null) window.clearTimeout(hideTimer);
-      hideTimer = window.setTimeout(() => {
-        setBannerVisible(false);
-      }, BANNER_DISPLAY_DURATION_MS);
-    };
-
-    scheduleHide();
-    const cycleTimer = window.setInterval(() => {
-      setBannerIndex((prev) => (prev + 1) % eligibleBanners.length);
-      setBannerVisible(true);
-      scheduleHide();
-    }, BANNER_INTERVAL_MS);
-
-    return () => {
-      if (hideTimer !== null) window.clearTimeout(hideTimer);
-      window.clearInterval(cycleTimer);
-    };
-  }, [farmerProfile?.farmerKey, eligibleBannerKey, eligibleBanners.length]);
-
-  const activeBanner: ChallengeBannerItem | null =
-    bannerVisible && eligibleBanners.length > 0
-      ? eligibleBanners[bannerIndex % eligibleBanners.length]
-      : null;
+    if (!farmerProfile || !readyHarvestSignature.key) return;
+    if (lastNotifiedHarvestKeyRef.current === readyHarvestSignature.key) return;
+    lastNotifiedHarvestKeyRef.current = readyHarvestSignature.key;
+    void pwa.showSystemNotification({
+      title: 'Emberward · Harvest Ready!',
+      body: `${readyHarvestSignature.label} in Door 2 Garden is mature and ready to harvest.`,
+      zone: 'garden',
+      tag: 'harvest-ready',
+    });
+  }, [farmerProfile?.farmerKey, readyHarvestSignature, pwa.showSystemNotification]);
 
   const activateStudentProfile = useCallback(
     (profile: FarmerProfile, isReturning: boolean) => {
@@ -1742,6 +1780,12 @@ export function App() {
           workshopVoiceover.speakCustom(
             'Solar efficiency dropping—check your power system! Dust built up on your Room 4 solar panels. Head to Door 4 Solar Lab to spray and wipe them clean!'
           );
+          void pwa.showSystemNotification({
+            title: 'Emberward · Solar Efficiency Dropping',
+            body: 'Dust built up on your Room 4 Solar Lab panels. Tap to clean and restore pump power.',
+            zone: 'solar',
+            tag: 'solar-dust',
+          });
         } else if (nextYieldCount >= limit) {
           workshopVoiceover.speakCustom(
             `Great harvest! After ${limit} yield${limit === 1 ? '' : 's'}, your rack compost needs refreshing—head to Door 3 Compost to bring a fresh compost batch in before planting again!`
@@ -1755,7 +1799,7 @@ export function App() {
         harvestInFlightTiersRef.current.delete(tierIndex);
       }
     },
-    [persistProfileUpdate]
+    [persistProfileUpdate, pwa.showSystemNotification]
   );
 
   const handleHarvestVerticalRack = useCallback(
@@ -1899,6 +1943,12 @@ export function App() {
           workshopVoiceover.speakCustom(
             'Solar efficiency dropping—check your power system! Dust built up on your Room 4 solar panels. Head to Door 4 Solar Lab to spray and wipe them clean!'
           );
+          void pwa.showSystemNotification({
+            title: 'Emberward · Solar Efficiency Dropping',
+            body: 'Dust built up on your Room 4 Solar Lab panels. Tap to clean and restore pump power.',
+            zone: 'solar',
+            tag: 'solar-dust',
+          });
         } else if (nextYieldCount >= limit) {
           workshopVoiceover.speakCustom(
             `Great vertical tower harvest! After ${limit} yield${limit === 1 ? '' : 's'}, your compost needs refreshing—head to Door 3 Compost to bring a fresh compost batch in!`
@@ -1912,7 +1962,7 @@ export function App() {
         harvestInFlightVerticalRef.current.delete(slotIndex);
       }
     },
-    [persistProfileUpdate]
+    [persistProfileUpdate, pwa.showSystemNotification]
   );
 
   const handleInstallJojo = useCallback(() => {
@@ -2088,10 +2138,24 @@ export function App() {
             'Calm 24-degree seasonal weather! Great time to build pipes, refresh compost, and pre-fill your JoJo reserve.'
           );
         }
+        if (nextMode === 'heatwave' || nextMode === 'windy' || nextMode === 'rain_storm') {
+          const alertLabel =
+            nextMode === 'heatwave'
+              ? '38°C El Niño Heatwave & water caps active!'
+              : nextMode === 'windy'
+                ? '55 km/h berg winds blowing across Garden Pods!'
+                : 'Heavy storm squall — latch Storm Anchors & JoJo diverter!';
+          void pwa.showSystemNotification({
+            title: 'Emberward · El Niño Weather Alert',
+            body: alertLabel,
+            zone: 'garden',
+            tag: 'elnino-weather',
+          });
+        }
         return nextProfile;
       });
     },
-    [persistProfileUpdate]
+    [persistProfileUpdate, pwa.showSystemNotification]
   );
 
   const handleUpdateDoor3 = useCallback(
@@ -2437,13 +2501,42 @@ export function App() {
       true,
       seedIdx
     );
+
+    const triggerOsTestNotification = async (payload: {
+      title: string;
+      body: string;
+      zone: 'kitchen' | 'garden' | 'compost' | 'solar' | 'biolab';
+      openBioLab: boolean;
+      alertType?: string;
+    }) => {
+      const perm = await pwa.requestNotificationPermission();
+      if (perm === 'granted') {
+        await pwa.showSystemNotification({
+          title: payload.title,
+          body: payload.body,
+          zone: payload.zone,
+          openBioLab: payload.openBioLab,
+          alertType: payload.alertType,
+          tag: `emberward-test-alert-${seedIdx}`,
+          requireInteraction: true,
+        });
+      }
+    };
+
     if (!res.alert || res.triggeredPodIndex === null) {
       const msg =
         'Build at least 1 Pod in Door 1 Kitchen first so a Test Alert can target a Garden Pod!';
       setBioLabHudOverride(msg);
       workshopVoiceover.speakCustom(msg);
+      void triggerOsTestNotification({
+        title: 'Emberward · Test Alert',
+        body: 'Build 1 Pod in Door 1 Kitchen to activate live Garden Pod alerts. Tap to open Kitchen.',
+        zone: 'kitchen',
+        openBioLab: false,
+      });
       return;
     }
+
     workshopAudio.playPickup();
     updateBioLabState((prev) => ({
       ...prev,
@@ -2452,7 +2545,14 @@ export function App() {
     const msg = `Test Alert: ${res.alert.description}`;
     setBioLabHudOverride(msg);
     workshopVoiceover.speakCustom(msg);
-  }, [updateBioLabState]);
+    void triggerOsTestNotification({
+      title: `Emberward · Test Alert: ${res.alert.title}`,
+      body: `Pod ${res.triggeredPodIndex + 1}: ${res.alert.description} Tap to craft the remedy in 5 Bio Lab.`,
+      zone: 'biolab',
+      openBioLab: true,
+      alertType: res.alert.alertType,
+    });
+  }, [updateBioLabState, pwa.requestNotificationPermission, pwa.showSystemNotification]);
 
   const handleCraftBioRemedy = useCallback(
     (alertType: BioAlertType, ingredients: BioIngredientId[], targetPodIndex: 0 | 1 | 2 | null) => {
@@ -2804,11 +2904,19 @@ export function App() {
             : `Great harvest (+${servingsGain} servings) from Pod ${podIndex + 1}! Produce is live in the Store for Parent Portal & Pet Sanctuary.`;
         setBioLabHudOverride(msg);
         workshopVoiceover.speakCustom(msg);
+        if (triggeredSolarDust) {
+          void pwa.showSystemNotification({
+            title: 'Emberward · Solar Efficiency Dropping',
+            body: 'Dust built up on your Room 4 Solar Lab panels. Tap to clean and restore pump power.',
+            zone: 'solar',
+            tag: 'solar-dust',
+          });
+        }
       } finally {
         harvestInFlightPodsRef.current.delete(podIndex);
       }
     },
-    [persistProfileUpdate, updateBioLabState]
+    [persistProfileUpdate, updateBioLabState, pwa.showSystemNotification]
   );
 
   const handleClearPod = useCallback(
@@ -2983,8 +3091,6 @@ export function App() {
             competitionTimerEnabled={systemConfig.competitionTimerEnabled}
             competitionElapsedMs={competitionElapsedMs}
             bestCompetitionMs={farmerProfile.bestCompetitionMs ?? null}
-            activeBanner={activeBanner}
-            onDismissBanner={() => setBannerVisible(false)}
             adminDocCount={adminDocs.length}
             nowMs={nowMs}
             rackDropdownOpen={rackDropdownOpen}
@@ -3037,6 +3143,16 @@ export function App() {
             profESpeaking={voiceover.speaking}
             leaderboardOpen={leaderboardOpen}
             onToggleLeaderboard={() => setLeaderboardOpen((v) => !v)}
+            pwaCanInstall={pwa.canPromptInstall}
+            pwaIsStandalone={pwa.isStandalone}
+            pwaIsIos={pwa.isIos}
+            pwaIsOnline={pwa.isOnline}
+            pwaNotificationPermission={pwa.notificationPermission}
+            onOpenPwaPrompt={() => {
+              setPwaPromptDismissed(false);
+              saveInstallBannerDismissed(false);
+              setPwaPromptForcedOpen((v) => !v);
+            }}
             onLogout={handleLogout}
           />
 
@@ -3669,6 +3785,60 @@ export function App() {
         isSolarRoom={Boolean(farmerProfile && hudState.activeZone === 'solar')}
         onDismiss={handleDismissNarrator}
       />
+
+      {/* Unobtrusive PWA Install & Mobile Push Notification Prompt */}
+      {farmerProfile && (
+        <PwaInstallPrompt
+          visible={
+            pwaPromptForcedOpen ||
+            (!pwaPromptDismissed &&
+              bioLabState.safetyChecklistDone &&
+              !bioLabOpen &&
+              !rackPanelOpen &&
+              !elNinoHubOpen &&
+              !compostModalOpen &&
+              !docsModalOpen &&
+              !leaderboardOpen &&
+              !wickModalOpen &&
+              (pwa.canPromptInstall || (pwa.isIos && !pwa.isStandalone) || !pwa.isOnline))
+          }
+          canPromptInstall={pwa.canPromptInstall}
+          isStandalone={pwa.isStandalone}
+          isIos={pwa.isIos}
+          isOnline={pwa.isOnline}
+          notificationPermission={pwa.notificationPermission}
+          onInstallAndEnable={() => {
+            void (async () => {
+              const outcome = await pwa.promptInstall();
+              await pwa.requestNotificationPermission();
+              if (outcome === 'accepted') {
+                setPwaPromptForcedOpen(false);
+                setPwaPromptDismissed(true);
+                saveInstallBannerDismissed(true);
+              }
+            })();
+          }}
+          onEnableAlertsOnly={() => {
+            void (async () => {
+              const perm = await pwa.requestNotificationPermission();
+              if (perm === 'granted') {
+                await pwa.showSystemNotification({
+                  title: 'Emberward · Phone Alerts Enabled',
+                  body: 'You will now receive lock-screen & banner alerts for 15:00–19:00 Crisis Windows, harvests, and Bio Lab emergencies.',
+                  zone: 'biolab',
+                  tag: 'alerts-enabled',
+                });
+                setPwaPromptForcedOpen(false);
+              }
+            })();
+          }}
+          onDismiss={() => {
+            setPwaPromptForcedOpen(false);
+            setPwaPromptDismissed(true);
+            saveInstallBannerDismissed(true);
+          }}
+        />
+      )}
     </div>
   );
 }

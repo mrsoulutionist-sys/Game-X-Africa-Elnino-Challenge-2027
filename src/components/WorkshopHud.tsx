@@ -17,9 +17,7 @@ import {
   Lock,
   Timer,
   FileText,
-  Megaphone,
   Trophy,
-  X,
   Footprints,
   Hammer,
   Layers,
@@ -27,12 +25,10 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { EinsteinSvgPortrait } from './EinsteinNarrator';
+import { PwaHudButton } from './PwaInstallPrompt';
 import type { ActiveZone } from '../firebase/firebaseClient';
-import {
-  BANNER_STAGE_OPTIONS,
-  formatStopwatchMs,
-  type ChallengeBannerItem,
-} from '../firebase/adminService';
+import { formatStopwatchMs } from '../firebase/adminService';
+import type { NotificationPermissionState } from '../pwa/usePwaNotifications';
 import {
   STRUCTURE_LABELS,
   gardenPodToTierState,
@@ -82,8 +78,6 @@ interface WorkshopHudProps {
   competitionTimerEnabled: boolean;
   competitionElapsedMs: number;
   bestCompetitionMs: number | null;
-  activeBanner: ChallengeBannerItem | null;
-  onDismissBanner: () => void;
   adminDocCount: number;
   nowMs: number;
   rackDropdownOpen: boolean;
@@ -115,6 +109,12 @@ interface WorkshopHudProps {
   profESpeaking: boolean;
   leaderboardOpen: boolean;
   onToggleLeaderboard: () => void;
+  pwaCanInstall: boolean;
+  pwaIsStandalone: boolean;
+  pwaIsIos: boolean;
+  pwaIsOnline: boolean;
+  pwaNotificationPermission: NotificationPermissionState;
+  onOpenPwaPrompt: () => void;
   onLogout: () => void;
 }
 
@@ -149,8 +149,6 @@ export const WorkshopHud: React.FC<WorkshopHudProps> = ({
   competitionTimerEnabled,
   competitionElapsedMs,
   bestCompetitionMs,
-  activeBanner,
-  onDismissBanner,
   adminDocCount,
   nowMs,
   rackDropdownOpen,
@@ -182,6 +180,12 @@ export const WorkshopHud: React.FC<WorkshopHudProps> = ({
   profESpeaking,
   leaderboardOpen,
   onToggleLeaderboard,
+  pwaCanInstall,
+  pwaIsStandalone,
+  pwaIsIos,
+  pwaIsOnline,
+  pwaNotificationPermission,
+  onOpenPwaPrompt,
   onLogout,
 }) => {
   const step = getBuildStepDef(hudState.stepId, hudState.kitchenBuildOption);
@@ -201,9 +205,6 @@ export const WorkshopHud: React.FC<WorkshopHudProps> = ({
   const compostNeedsRefresh = compostYieldsSinceRefresh >= safeLimit;
   const ringCircumference = 2 * Math.PI * 16;
   const ringOffset = ringCircumference * (1 - hudState.subProgress);
-  const activeBannerStageLabel = activeBanner
-    ? BANNER_STAGE_OPTIONS.find((s) => s.id === activeBanner.stage)?.label ?? 'Game Alert'
-    : '';
 
   return (
     <>
@@ -403,6 +404,15 @@ export const WorkshopHud: React.FC<WorkshopHudProps> = ({
                 <span className="hidden sm:inline">{hudState.cutawayMode ? 'Cutaway On' : 'Cutaway'}</span>
               </button>
             )}
+
+            <PwaHudButton
+              canPromptInstall={pwaCanInstall}
+              isStandalone={pwaIsStandalone}
+              isIos={pwaIsIos}
+              isOnline={pwaIsOnline}
+              notificationPermission={pwaNotificationPermission}
+              onOpenPrompt={onOpenPwaPrompt}
+            />
 
             <button
               type="button"
@@ -873,68 +883,6 @@ export const WorkshopHud: React.FC<WorkshopHudProps> = ({
             )}
           </div>
         </div>
-
-        {/* Row 3: Intermittent Admin Banner (In Normal Flow — Never Overlaps Row 1 or Row 2) */}
-        {activeBanner && (
-          activeBanner.style === 'scroll' ? (
-            <div
-              role="status"
-              aria-live="polite"
-              className="pointer-events-auto w-full"
-            >
-              <div className="relative w-full overflow-hidden rounded-xl bg-slate-950/95 border border-amber-400/85 py-1.5 pr-10 shadow-2xl">
-                <div className="animate-banner-marquee items-center gap-4 text-xs sm:text-sm font-bold text-amber-100">
-                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-amber-400 text-slate-950 font-mono text-[10px] uppercase tracking-wider shrink-0">
-                    <Megaphone className="w-3 h-3" />
-                    <span>{activeBannerStageLabel}</span>
-                  </span>
-                  <span>{activeBanner.text}</span>
-                  <span className="text-emerald-400 font-mono text-xs px-4" aria-hidden="true">
-                    ★ GAME X AFRICA · EL NIÑO CHALLENGE ★
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={onDismissBanner}
-                  aria-label="Dismiss announcement banner"
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div
-              role="status"
-              aria-live="polite"
-              className="pointer-events-auto w-full max-w-xl mx-auto"
-            >
-              <div className="animate-banner-flash rounded-xl bg-slate-950/95 border-2 border-amber-400 px-3 py-2 flex items-center justify-between gap-2.5 shadow-2xl">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="w-7 h-7 rounded-lg bg-amber-400 text-slate-950 flex items-center justify-center shrink-0">
-                    <Megaphone className="w-3.5 h-3.5" />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-400 truncate">
-                      {activeBannerStageLabel}
-                    </div>
-                    <div className="text-xs sm:text-sm font-bold text-amber-100 leading-snug">
-                      {activeBanner.text}
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={onDismissBanner}
-                  aria-label="Dismiss announcement banner"
-                  className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700 shrink-0 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          )
-        )}
 
         {/* Row 4: Collapsible Live Crop Progress Dropdown Overlay (Door 2) */}
         {isGarden && rackDropdownOpen && (
