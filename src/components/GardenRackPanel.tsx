@@ -18,8 +18,11 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  BIO_RECIPES,
   STRUCTURE_LABELS,
   gardenPodToTierState,
+  type AppliedModuleProtection,
+  type BioAlertType,
   type CraftedRemedyItem,
   type GardenPodSlot,
 } from '../workshop/bioLabData';
@@ -83,9 +86,15 @@ interface GardenRackPanelProps {
   onSwitchToCompost: () => void;
   gardenPods: GardenPodSlot[];
   craftedRemedy: CraftedRemedyItem | null;
+  unlockedRemedies: BioAlertType[];
+  pvcTierProtections: Record<number, AppliedModuleProtection>;
+  verticalRackProtections: Record<number, AppliedModuleProtection>;
   onPlantPodSeed: (podIndex: 0 | 1 | 2, cropId: CropId) => void;
   onWaterPod: (podIndex: 0 | 1 | 2) => void;
   onApplyPodRemedy: (podIndex: 0 | 1 | 2) => void;
+  onApplyRemedyToPodSlot: (podIndex: 0 | 1 | 2, alertType: BioAlertType) => void;
+  onApplyRemedyToPvcTier: (tierIndex: number, alertType: BioAlertType) => void;
+  onApplyRemedyToVerticalRack: (slotIndex: VerticalRackSlotIndex, alertType: BioAlertType) => void;
   onHarvestPod: (podIndex: 0 | 1 | 2) => void;
   onClearPod: (podIndex: 0 | 1 | 2) => void;
   onOpenBioLab: (podIndex?: 0 | 1 | 2) => void;
@@ -162,9 +171,15 @@ export const GardenRackPanel: React.FC<GardenRackPanelProps> = ({
   onSwitchToCompost,
   gardenPods,
   craftedRemedy,
+  unlockedRemedies,
+  pvcTierProtections,
+  verticalRackProtections,
   onPlantPodSeed,
   onWaterPod,
   onApplyPodRemedy,
+  onApplyRemedyToPodSlot,
+  onApplyRemedyToPvcTier,
+  onApplyRemedyToVerticalRack,
   onHarvestPod,
   onClearPod,
   onOpenBioLab,
@@ -395,20 +410,24 @@ export const GardenRackPanel: React.FC<GardenRackPanelProps> = ({
                 <div className="flex items-center gap-2 text-xs text-emerald-100">
                   <FlaskConical className="w-4 h-4 text-emerald-300 shrink-0" />
                   <span>
-                    <strong className="text-white">{craftedRemedy.remedyName}</strong> ready for{' '}
+                    <strong className="text-white">{craftedRemedy.remedyName}</strong> unlocked for{' '}
                     <strong className="text-emerald-300">
-                      Pod {craftedRemedy.targetPodIndex + 1} ({craftedRemedy.targetStructureLabel})
+                      {craftedRemedy.targetPodIndex !== null
+                        ? `Pod ${craftedRemedy.targetPodIndex + 1} (${craftedRemedy.targetStructureLabel}) & All PVC/Tower Racks`
+                        : 'All Garden Pods, PVC Pipes & Vertical Towers'}
                     </strong>
                     !
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onApplyPodRemedy(craftedRemedy.targetPodIndex)}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  Apply to Pod {craftedRemedy.targetPodIndex + 1} →
-                </button>
+                {craftedRemedy.targetPodIndex !== null && (
+                  <button
+                    type="button"
+                    onClick={() => onApplyPodRemedy(craftedRemedy.targetPodIndex!)}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Apply to Pod {craftedRemedy.targetPodIndex + 1} →
+                  </button>
+                )}
               </div>
             )}
 
@@ -429,8 +448,12 @@ export const GardenRackPanel: React.FC<GardenRackPanelProps> = ({
                 const structLabel = pod.structureType ? STRUCTURE_LABELS[pod.structureType] : null;
                 const isPickingSeed = plantingPod === pod.podIndex && !compostNeedsRefresh;
                 const isExpanded = expandedPod === pod.podIndex;
-                const canApplyCrafted =
-                  Boolean(craftedRemedy && craftedRemedy.targetPodIndex === pod.podIndex);
+                const canApplyCrafted = Boolean(
+                  craftedRemedy &&
+                    pod.structureType &&
+                    (craftedRemedy.targetPodIndex === pod.podIndex ||
+                      craftedRemedy.targetPodIndex === null)
+                );
                 const hasPestShield =
                   pod.pestShieldedUntilMs !== null && pod.pestShieldedUntilMs > nowMs;
                 const effectiveServings = crop ? crop.servingsPerHarvest + pod.yieldBoostServings : 0;
@@ -659,6 +682,29 @@ export const GardenRackPanel: React.FC<GardenRackPanelProps> = ({
                       </div>
                     )}
 
+                    {/* Unlocked Bio Lab Sprays & Boosters (Direct Apply) */}
+                    {pod.structureType && unlockedRemedies.length > 0 && (
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-teal-300">
+                          Bio Lab:
+                        </span>
+                        {unlockedRemedies.map((alertType) => {
+                          const r = BIO_RECIPES[alertType];
+                          return (
+                            <button
+                              key={alertType}
+                              type="button"
+                              onClick={() => onApplyRemedyToPodSlot(pod.podIndex, alertType)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-950/70 hover:bg-teal-600/35 border border-teal-500/45 text-[10px] font-semibold text-teal-200 cursor-pointer"
+                            >
+                              <FlaskConical className="w-2.5 h-2.5" />
+                              <span>Apply {r.remedyName}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
                     {pod.activeAlert && (
                       <div className="mt-2 rounded-lg border border-amber-500/50 bg-amber-950/60 px-3 py-2 text-xs text-amber-100 flex items-start gap-2">
                         <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
@@ -826,7 +872,14 @@ export const GardenRackPanel: React.FC<GardenRackPanelProps> = ({
             {/* 3 Vertical Tower Rack Slots */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3">
               {verticalRacks.map((slot) => {
-                const tierEquivalent = verticalRackToTierState(slot);
+                const vProt = verticalRackProtections[slot.slotIndex];
+                const rawTierEq = verticalRackToTierState(slot);
+                const tierEquivalent = vProt?.moistureLocked
+                  ? {
+                      ...rawTierEq,
+                      waterDurationHours: Math.round(rawTierEq.waterDurationHours * 1.45),
+                    }
+                  : rawTierEq;
                 const live = computeTierLiveMetrics(
                   tierEquivalent,
                   nowMs,
@@ -842,6 +895,9 @@ export const GardenRackPanel: React.FC<GardenRackPanelProps> = ({
                 const isPickingSeed =
                   plantingVerticalSlot === slot.slotIndex && !compostNeedsRefresh;
                 const isExpanded = expandedVerticalSlot === slot.slotIndex;
+                const vHasPestShield = Boolean(
+                  vProt?.pestShieldedUntilMs && vProt.pestShieldedUntilMs > nowMs
+                );
 
                 return (
                   <div
@@ -970,7 +1026,11 @@ export const GardenRackPanel: React.FC<GardenRackPanelProps> = ({
                                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer"
                               >
                                 <Sparkles className="w-3.5 h-3.5" />
-                                <span>Harvest Crop</span>
+                                <span>
+                                  {crop && vProt?.yieldBoostServings
+                                    ? `Harvest (+${crop.servingsPerHarvest + vProt.yieldBoostServings})`
+                                    : 'Harvest Crop'}
+                                </span>
                               </button>
                             )}
                             <button
@@ -992,6 +1052,46 @@ export const GardenRackPanel: React.FC<GardenRackPanelProps> = ({
                         )}
                       </div>
                     </div>
+
+                    {/* Bio Lab Unlocked Boosts & Direct Apply for Vertical Tower */}
+                    {slot.built && slot.towerInstalled && (unlockedRemedies.length > 0 || vProt) && (
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px]">
+                        {vProt && vProt.yieldBoostServings > 0 && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-500/40 text-amber-200 font-semibold">
+                            <Sparkles className="w-3 h-3" />+{vProt.yieldBoostServings} Yield Boost
+                          </span>
+                        )}
+                        {vProt?.moistureLocked && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-950/70 border border-sky-500/40 text-sky-200 font-semibold">
+                            <ShieldCheck className="w-3 h-3" />
+                            Moisture-Locked
+                          </span>
+                        )}
+                        {vProt?.leafShielded && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/40 text-emerald-200 font-semibold">
+                            <ShieldCheck className="w-3 h-3" />
+                            Leaf Shielded
+                          </span>
+                        )}
+                        {vHasPestShield && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/40 text-emerald-200 font-semibold">
+                            <ShieldCheck className="w-3 h-3" />
+                            Pest Shield Active
+                          </span>
+                        )}
+                        {unlockedRemedies.map((alertType) => (
+                          <button
+                            key={alertType}
+                            type="button"
+                            onClick={() => onApplyRemedyToVerticalRack(slot.slotIndex, alertType)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-950/70 hover:bg-teal-600/35 border border-teal-500/45 font-semibold text-teal-200 cursor-pointer"
+                          >
+                            <FlaskConical className="w-2.5 h-2.5" />
+                            <span>Apply {BIO_RECIPES[alertType].remedyName}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
 
                     {/* Live Growth & Reservoir Bars */}
                     {slot.built && slot.towerInstalled && slot.cropId && (
@@ -1182,8 +1282,12 @@ export const GardenRackPanel: React.FC<GardenRackPanelProps> = ({
             {/* Tier List with Expandable Real-Time Crop Progress Dropdowns */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3">
               {tiers.slice(0, Math.max(1, Math.min(6, rackSize))).map((tier, idx) => {
+                const pvcProt = pvcTierProtections[idx];
+                const effectiveTier = pvcProt?.moistureLocked
+                  ? { ...tier, waterDurationHours: Math.round(tier.waterDurationHours * 1.45) }
+                  : tier;
                 const live = computeTierLiveMetrics(
-                  tier,
+                  effectiveTier,
                   nowMs,
                   weatherMode,
                   shadeClothInstalled,
@@ -1197,6 +1301,9 @@ export const GardenRackPanel: React.FC<GardenRackPanelProps> = ({
                 const matDef = builtInfo ? getRackMaterialById(builtInfo.materialId) : null;
                 const isPickingSeed = plantingTier === idx && !compostNeedsRefresh;
                 const isExpanded = expandedTier === idx;
+                const pvcHasPestShield = Boolean(
+                  pvcProt?.pestShieldedUntilMs && pvcProt.pestShieldedUntilMs > nowMs
+                );
 
                 return (
                   <div
@@ -1311,7 +1418,11 @@ export const GardenRackPanel: React.FC<GardenRackPanelProps> = ({
                                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer"
                               >
                                 <Sparkles className="w-3.5 h-3.5" />
-                                <span>Harvest Crop</span>
+                                <span>
+                                  {crop && pvcProt?.yieldBoostServings
+                                    ? `Harvest (+${crop.servingsPerHarvest + pvcProt.yieldBoostServings})`
+                                    : 'Harvest Crop'}
+                                </span>
                               </button>
                             )}
                             <button
@@ -1331,6 +1442,46 @@ export const GardenRackPanel: React.FC<GardenRackPanelProps> = ({
                         )}
                       </div>
                     </div>
+
+                    {/* Bio Lab Unlocked Sprays & Boosters for PVC Pipe Rack */}
+                    {tier.pipeInstalled && (unlockedRemedies.length > 0 || pvcProt) && (
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px]">
+                        {pvcProt && pvcProt.yieldBoostServings > 0 && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-500/40 text-amber-200 font-semibold">
+                            <Sparkles className="w-3 h-3" />+{pvcProt.yieldBoostServings} Yield Boost
+                          </span>
+                        )}
+                        {pvcProt?.moistureLocked && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-950/70 border border-sky-500/40 text-sky-200 font-semibold">
+                            <ShieldCheck className="w-3 h-3" />
+                            Moisture-Locked
+                          </span>
+                        )}
+                        {pvcProt?.leafShielded && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/40 text-emerald-200 font-semibold">
+                            <ShieldCheck className="w-3 h-3" />
+                            Leaf Shielded
+                          </span>
+                        )}
+                        {pvcHasPestShield && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/40 text-emerald-200 font-semibold">
+                            <ShieldCheck className="w-3 h-3" />
+                            Pest Shield Active
+                          </span>
+                        )}
+                        {unlockedRemedies.map((alertType) => (
+                          <button
+                            key={alertType}
+                            type="button"
+                            onClick={() => onApplyRemedyToPvcTier(idx, alertType)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-950/70 hover:bg-teal-600/35 border border-teal-500/45 font-semibold text-teal-200 cursor-pointer"
+                          >
+                            <FlaskConical className="w-2.5 h-2.5" />
+                            <span>Apply {BIO_RECIPES[alertType].remedyName}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
 
                     {/* Live Growth & Reservoir Bars */}
                     {tier.pipeInstalled && tier.cropId && (

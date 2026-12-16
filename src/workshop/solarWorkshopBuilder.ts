@@ -19,6 +19,7 @@ export type SolarTargetKind =
   | 'telemetry'
   | 'kitchen_door'
   | 'garden_door'
+  | 'biolab_door'
   | null;
 
 export type SolarAnchorKey = Exclude<SolarTargetKind, null>;
@@ -28,7 +29,7 @@ export interface SolarWorkshopHandle {
   colliders: AABB[];
   anchors: Record<SolarAnchorKey, THREE.Vector3>;
   interactableObjects: THREE.Object3D[];
-  setDoorOpenFactors: (kitchenOpen: number, gardenOpen: number) => void;
+  setDoorOpenFactors: (kitchenOpen: number, gardenOpen: number, bioLabOpen?: number) => void;
   setSolarState: (solar: SolarProgressState, weatherMode: WeatherMode) => void;
   startSprayWashAnim: () => void;
   update: (dt: number, time: number) => void;
@@ -243,14 +244,14 @@ export function buildSolarWorkshop(
   );
 
   // 1. Open-Air Sandstone Patio & Grass Ground
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(24, 24), grassBorderMat);
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(34, 34), grassBorderMat);
   ground.rotation.x = -Math.PI * 0.5;
   ground.position.y = -0.01;
   ground.receiveShadow = true;
   group.add(ground);
 
-  const patio = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.05, 9.5), sandstoneMat);
-  patio.position.set(0, 0.015, -0.15);
+  const patio = new THREE.Mesh(new THREE.BoxGeometry(13.8, 0.05, 13.8), sandstoneMat);
+  patio.position.set(0, 0.015, -0.05);
   patio.receiveShadow = true;
   group.add(patio);
 
@@ -263,24 +264,24 @@ export function buildSolarWorkshop(
     group.add(m);
   };
   // West & East waist-height rails
-  addRailBar(0.12, 0.1, 9.2, -4.75, 0.95, -0.15);
-  addRailBar(0.12, 0.1, 9.2, 4.75, 0.95, -0.15);
-  [-4.75, 4.75].forEach((rx) => {
-    [-4.3, -1.6, 1.1, 3.8].forEach((rz) => {
+  addRailBar(0.12, 0.1, 13.4, -6.75, 0.95, -0.05);
+  addRailBar(0.12, 0.1, 13.4, 6.75, 0.95, -0.05);
+  [-6.75, 6.75].forEach((rx) => {
+    [-6.1, -2.0, 2.0, 6.1].forEach((rz) => {
       addRailBar(0.14, 1.05, 0.14, rx, 0.525, rz);
     });
   });
 
   // North Electrical Hub Backing Wall (low sleek wall so sky & mountains tower cleanly above)
-  addRailBar(8.9, 2.35, 0.16, 0, 1.175, -4.42);
-  addRailBar(9.1, 0.12, 0.24, 0, 2.38, -4.42);
+  addRailBar(12.8, 2.35, 0.16, 0, 1.175, -6.42);
+  addRailBar(13.0, 0.12, 0.24, 0, 2.38, -6.42);
 
   // Open-air Wooden Pergola Posts & Overhead Sunlit Rafters (cast real shadows!)
   [
-    [-4.35, -4.1],
-    [4.35, -4.1],
-    [-4.35, 4.05],
-    [4.35, 4.05],
+    [-6.35, -6.0],
+    [6.35, -6.0],
+    [-6.35, 6.0],
+    [6.35, 6.0],
   ].forEach(([px, pz]) => {
     const post = new THREE.Mesh(new THREE.BoxGeometry(0.18, 3.25, 0.18), pergolaWoodMat);
     post.position.set(px, 1.625, pz);
@@ -288,13 +289,13 @@ export function buildSolarWorkshop(
     post.receiveShadow = true;
     group.add(post);
   });
-  addRailBar(9.2, 0.16, 0.16, 0, 3.25, -4.1);
-  addRailBar(9.2, 0.16, 0.16, 0, 3.25, 4.05);
-  // Pergola rafters mainly over West Workbench side so East Solar Mount Zone gets full unblocked sunlight
+  addRailBar(13.1, 0.16, 0.16, 0, 3.25, -6.0);
+  addRailBar(13.1, 0.16, 0.16, 0, 3.25, 6.0);
+  // Pergola rafters mainly over West Workbench side so Solar Mount Zone gets full unblocked sunlight
   for (let i = 0; i < 6; i++) {
-    const rx = -4.2 + i * 0.78;
-    const rafter = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.14, 8.3), pergolaWoodMat);
-    rafter.position.set(rx, 3.36, -0.02);
+    const rx = -6.1 + i * 0.85;
+    const rafter = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.14, 12.2), pergolaWoodMat);
+    rafter.position.set(rx, 3.36, 0);
     rafter.castShadow = true;
     group.add(rafter);
   }
@@ -309,7 +310,7 @@ export function buildSolarWorkshop(
   const labBannerMat = new THREE.MeshBasicMaterial({ map: labBannerTex });
   disposables.push(labBannerMat);
   const labBanner = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 0.68), labBannerMat);
-  labBanner.position.set(0, 2.86, -4.32);
+  labBanner.position.set(0, 2.86, -6.32);
   group.add(labBanner);
 
   // 2. Visible 3D Sun Orb & Sun-Ray Beams + Photon Pulses (reposition dynamically by WeatherMode)
@@ -332,11 +333,11 @@ export function buildSolarWorkshop(
     sunRig.add(ph);
     sunPhotons.push(ph);
   }
-  sunRig.position.set(2.2, 8.6, -4.8);
+  sunRig.position.set(0.5, 8.6, -5.8);
   group.add(sunRig);
 
-  // 3. South Fence & Walk-Through Return Doors: Door 1 Kitchen (-1.45) & Door 2 Garden (+1.45)
-  addRailBar(9.8, 2.95, 0.2, 0, 1.475, 4.45);
+  // 3. South Fence & Walk-Through Return Doors: Kitchen (-3.8), Garden (0), Bio Lab (+3.8)
+  addRailBar(14.0, 2.95, 0.2, 0, 1.475, 6.8);
 
   const buildSolarSouthDoor = (
     xPos: number,
@@ -346,7 +347,7 @@ export function buildSolarWorkshop(
     portalHex: number
   ): THREE.Group => {
     const dGroup = new THREE.Group();
-    dGroup.position.set(xPos, 0, 4.38);
+    dGroup.position.set(xPos, 0, 6.72);
 
     const frameL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.34, 0.26), mats.cabinetDarkMat);
     frameL.position.set(-0.62, 1.17, 0.04);
@@ -413,23 +414,30 @@ export function buildSolarWorkshop(
   };
 
   const kitchenDoorPivot = buildSolarSouthDoor(
-    -1.45,
+    -3.8,
     'DOOR 1 · KITCHEN',
     'WALK THROUGH →',
     '#38bdf8',
     0x38bdf8
   );
   const gardenDoorPivot = buildSolarSouthDoor(
-    1.45,
+    0,
     'DOOR 2 · GARDEN',
     'WALK THROUGH →',
     '#34d399',
     0x34d399
   );
+  const bioLabDoorPivot = buildSolarSouthDoor(
+    3.8,
+    'DOOR 5 · BIO LAB',
+    'NATURAL REMEDIES →',
+    '#2dd4bf',
+    0x2dd4bf
+  );
 
-  // 4. West 3D Assembly Workbench (-1.85, 0, -0.85)
+  // 4. West 3D Assembly Workbench (-4.0, 0, -1.6)
   const benchGroup = new THREE.Group();
-  benchGroup.position.set(-1.85, 0, -0.85);
+  benchGroup.position.set(-4.0, 0, -1.6);
   group.add(benchGroup);
 
   const benchTop = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.08, 1.15), workbenchWoodMat);
@@ -581,7 +589,7 @@ export function buildSolarWorkshop(
     stageRequired: number
   ): THREE.Group => {
     const boxGrp = new THREE.Group();
-    boxGrp.position.set(x, 1.35, -4.24);
+    boxGrp.position.set(x, 1.35, -6.24);
     const bodyMat = new THREE.MeshStandardMaterial({
       color: bodyColor,
       roughness: 0.42,
@@ -616,9 +624,9 @@ export function buildSolarWorkshop(
     return boxGrp;
   };
 
-  // Charge Controller (x = -1.45), Battery Bank (x = 0), Inverter (x = 1.45), Bus Box (x = 2.7)
+  // Charge Controller (x = -2.4), Battery Bank (x = -0.3), Inverter (x = 1.8), Bus Box (x = 3.6)
   const controllerBox = buildWallBox(
-    -1.45,
+    -2.4,
     0.72,
     0.76,
     0.2,
@@ -630,7 +638,7 @@ export function buildSolarWorkshop(
     1
   );
   const batteryBox = buildWallBox(
-    0,
+    -0.3,
     0.84,
     0.82,
     0.26,
@@ -642,7 +650,7 @@ export function buildSolarWorkshop(
     2
   );
   const inverterBox = buildWallBox(
-    1.45,
+    1.8,
     0.76,
     0.76,
     0.22,
@@ -654,19 +662,19 @@ export function buildSolarWorkshop(
     3
   );
   const busBox = buildWallBox(
-    2.68,
+    3.6,
     0.76,
     0.7,
     0.18,
     0x1f2937,
     'FACILITY BUS',
-    'KITCHEN · GARDEN · COMPOST',
+    'KITCHEN · GARDEN · BIO',
     '#4ade80',
     0x4ade80,
     4
   );
 
-  // Interactive Digital Multimeter Canvas Board (x = -2.85)
+  // Interactive Digital Multimeter Canvas Board (x = -4.4)
   const meterCanvas = document.createElement('canvas');
   meterCanvas.width = 512;
   meterCanvas.height = 384;
@@ -677,7 +685,7 @@ export function buildSolarWorkshop(
   disposables.push(meterTex);
 
   const meterPanelGroup = new THREE.Group();
-  meterPanelGroup.position.set(-2.85, 1.38, -4.22);
+  meterPanelGroup.position.set(-4.4, 1.38, -6.22);
   const meterBacking = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.82, 0.16), mats.sawGripMat);
   meterPanelGroup.add(meterBacking);
   const meterScreenMat = new THREE.MeshBasicMaterial({ map: meterTex });
@@ -690,15 +698,15 @@ export function buildSolarWorkshop(
   interactableObjects.push(meterPanelGroup);
 
   const wiringHitbox = new THREE.Mesh(
-    new THREE.BoxGeometry(6.8, 1.6, 0.7),
+    new THREE.BoxGeometry(9.6, 1.6, 0.7),
     new THREE.MeshBasicMaterial({ visible: false })
   );
-  wiringHitbox.position.set(-0.1, 1.35, -4.1);
+  wiringHitbox.position.set(-0.3, 1.35, -6.05);
   wiringHitbox.userData.solarTarget = 'wiring_wall';
   group.add(wiringHitbox);
   interactableObjects.push(wiringHitbox);
 
-  // Live Telemetry Screen (angled toward courtyard at x = 3.55, z = -3.45)
+  // Live Telemetry Screen (angled toward courtyard at x = 4.6, z = -3.6)
   const telCanvas = document.createElement('canvas');
   telCanvas.width = 512;
   telCanvas.height = 384;
@@ -709,7 +717,7 @@ export function buildSolarWorkshop(
   disposables.push(telTex);
 
   const telStand = new THREE.Group();
-  telStand.position.set(3.55, 0, -3.35);
+  telStand.position.set(4.6, 0, -3.6);
   telStand.rotation.y = -0.45;
   const telPost = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 1.35, 12), mats.darkMetalMat);
   telPost.position.y = 0.675;
@@ -765,14 +773,14 @@ export function buildSolarWorkshop(
     cables.push({ stageRequired, curve, tube, pulses, mat });
   };
 
-  // Stage 1: Yellow raw solar DC from Mount Zone (1.85, 0.8, -0.75) -> Charge Controller (-1.45, 1.05, -4.18)
+  // Stage 1: Yellow raw solar DC from Mount Zone (0.2, 0.8, -1.6) -> Charge Controller (-2.4, 1.05, -6.18)
   createEnergyCable(
     1,
     [
-      new THREE.Vector3(1.55, 0.65, -0.95),
-      new THREE.Vector3(0.45, 0.12, -2.55),
-      new THREE.Vector3(-1.45, 0.68, -4.16),
-      new THREE.Vector3(-1.45, 1.04, -4.16),
+      new THREE.Vector3(0.0, 0.65, -1.9),
+      new THREE.Vector3(-0.85, 0.12, -4.1),
+      new THREE.Vector3(-2.4, 0.68, -6.16),
+      new THREE.Vector3(-2.4, 1.04, -6.16),
     ],
     0xeab308,
     0xfacc15
@@ -781,9 +789,9 @@ export function buildSolarWorkshop(
   createEnergyCable(
     2,
     [
-      new THREE.Vector3(-1.12, 1.35, -4.15),
-      new THREE.Vector3(-0.78, 1.48, -4.14),
-      new THREE.Vector3(-0.38, 1.35, -4.14),
+      new THREE.Vector3(-2.05, 1.35, -6.15),
+      new THREE.Vector3(-1.35, 1.48, -6.14),
+      new THREE.Vector3(-0.7, 1.35, -6.14),
     ],
     0x2563eb,
     0x38bdf8
@@ -792,9 +800,9 @@ export function buildSolarWorkshop(
   createEnergyCable(
     3,
     [
-      new THREE.Vector3(0.38, 1.35, -4.14),
-      new THREE.Vector3(0.75, 1.48, -4.14),
-      new THREE.Vector3(1.1, 1.35, -4.15),
+      new THREE.Vector3(0.12, 1.35, -6.14),
+      new THREE.Vector3(0.75, 1.48, -6.14),
+      new THREE.Vector3(1.42, 1.35, -6.15),
     ],
     0x0284c7,
     0x60a5fa
@@ -803,10 +811,10 @@ export function buildSolarWorkshop(
   createEnergyCable(
     4,
     [
-      new THREE.Vector3(1.82, 1.35, -4.15),
-      new THREE.Vector3(2.35, 1.35, -4.15),
-      new THREE.Vector3(2.68, 0.95, -4.18),
-      new THREE.Vector3(2.68, 0.14, 2.2),
+      new THREE.Vector3(2.18, 1.35, -6.15),
+      new THREE.Vector3(2.9, 1.35, -6.15),
+      new THREE.Vector3(3.6, 0.95, -6.18),
+      new THREE.Vector3(3.6, 0.14, 3.6),
     ],
     0x16a34a,
     0x4ade80
@@ -818,9 +826,9 @@ export function buildSolarWorkshop(
   void inverterBox;
   void busBox;
 
-  // 7. East Sunlit Mounting & Calibration Zone (1.85, 0, -0.75)
+  // 7. Sunlit Mounting & Calibration Zone (0.2, 0, -1.6)
   const mountGroup = new THREE.Group();
-  mountGroup.position.set(1.85, 0, -0.75);
+  mountGroup.position.set(0.2, 0, -1.6);
   group.add(mountGroup);
 
   const plinth = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.08, 1.65), mats.stainlessMat);
@@ -922,9 +930,9 @@ export function buildSolarWorkshop(
   mountGroup.add(mountHitbox);
   interactableObjects.push(mountHitbox);
 
-  // 8. 3D Water Sprayer & Squeegee Wiper Tool Station (x = 3.45, z = -0.35)
+  // 8. 3D Water Sprayer & Squeegee Wiper Tool Station (x = 4.2, z = 1.4)
   const washGroup = new THREE.Group();
-  washGroup.position.set(3.45, 0, -0.35);
+  washGroup.position.set(4.2, 0, 1.4);
   group.add(washGroup);
 
   const washPedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 0.72, 16), mats.cabinetDarkMat);
@@ -980,10 +988,11 @@ export function buildSolarWorkshop(
 
   // Colliders
   const colliders: AABB[] = [
-    { minX: -2.98, maxX: -0.72, minZ: -1.48, maxZ: -0.22 }, // Workbench
-    { minX: 0.72, maxX: 2.98, minZ: -1.62, maxZ: 0.12 }, // Solar Mounting Zone
-    { minX: 3.12, maxX: 3.78, minZ: -0.68, maxZ: -0.02 }, // Wash Station
-    { minX: -3.55, maxX: 3.95, minZ: -4.55, maxZ: -3.72 }, // North Electrical Wall & Telemetry
+    { minX: -5.15, maxX: -2.85, minZ: -2.25, maxZ: -0.95 }, // Workbench
+    { minX: -0.95, maxX: 1.35, minZ: -2.45, maxZ: -0.75 }, // Solar Mounting Zone
+    { minX: 3.85, maxX: 4.55, minZ: 1.05, maxZ: 1.75 }, // Wash Station
+    { minX: -5.3, maxX: 4.8, minZ: -6.55, maxZ: -5.7 }, // North Electrical Wall
+    { minX: 3.9, maxX: 5.3, minZ: -4.3, maxZ: -2.9 }, // Live Telemetry Stand
   ];
 
   // State + Canvas Draw Helpers
@@ -1152,11 +1161,11 @@ export function buildSolarWorkshop(
     const azRad = THREE.MathUtils.degToRad(targetSun.azimuthDeg);
     const tiltRad = THREE.MathUtils.degToRad(targetSun.tiltDeg);
     sunRig.position.set(
-      1.85 + Math.sin(azRad) * 4.5,
+      0.2 + Math.sin(azRad) * 4.5,
       8.2 - tiltRad * 2.1,
-      -0.75 - Math.cos(azRad) * 4.8
+      -1.6 - Math.cos(azRad) * 4.8
     );
-    sunRig.lookAt(1.85, 0.9, -0.75);
+    sunRig.lookAt(0.2, 0.9, -1.6);
     sunOrbMat.color.setHex(currentWeather === 'rain_storm' ? 0xcbd5e1 : 0xfde047);
     sunRayMat.opacity = currentWeather === 'rain_storm' ? 0.04 : 0.16;
 
@@ -1306,18 +1315,20 @@ export function buildSolarWorkshop(
     group,
     colliders,
     anchors: {
-      workbench: new THREE.Vector3(-1.85, 0, -0.85),
-      wiring_wall: new THREE.Vector3(-0.1, 0, -3.45),
-      mount_zone: new THREE.Vector3(1.85, 0, -0.75),
-      wash_tool: new THREE.Vector3(3.45, 0, -0.35),
-      telemetry: new THREE.Vector3(3.15, 0, -2.75),
-      kitchen_door: new THREE.Vector3(-1.45, 0, 4.18),
-      garden_door: new THREE.Vector3(1.45, 0, 4.18),
+      workbench: new THREE.Vector3(-4.0, 0, -1.6),
+      wiring_wall: new THREE.Vector3(-0.3, 0, -5.2),
+      mount_zone: new THREE.Vector3(0.2, 0, -1.6),
+      wash_tool: new THREE.Vector3(4.2, 0, 1.4),
+      telemetry: new THREE.Vector3(4.1, 0, -3.0),
+      kitchen_door: new THREE.Vector3(-3.8, 0, 6.28),
+      garden_door: new THREE.Vector3(0, 0, 6.28),
+      biolab_door: new THREE.Vector3(3.8, 0, 6.28),
     },
     interactableObjects,
-    setDoorOpenFactors: (kitchenOpen: number, gardenOpen: number) => {
+    setDoorOpenFactors: (kitchenOpen: number, gardenOpen: number, bioLabOpen = 0) => {
       kitchenDoorPivot.rotation.y = -THREE.MathUtils.clamp(kitchenOpen, 0, 1) * 1.25;
       gardenDoorPivot.rotation.y = -THREE.MathUtils.clamp(gardenOpen, 0, 1) * 1.25;
+      bioLabDoorPivot.rotation.y = -THREE.MathUtils.clamp(bioLabOpen, 0, 1) * 1.25;
     },
     setSolarState: (solar: SolarProgressState, weatherMode: WeatherMode) => {
       currentSolar = { ...solar };

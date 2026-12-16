@@ -140,7 +140,7 @@ class WorkshopVoiceover {
       if (this.pendingIntro) {
         this.pendingIntro = false;
         const map = this.pendingIntroOption === 'tower' ? TOWER_INTRO_NARRATION : INTRO_NARRATION;
-        this.speak(map[this.gradeTier]);
+        this.speak(map[this.gradeTier], { hideText: true });
       }
     }
   }
@@ -169,7 +169,7 @@ class WorkshopVoiceover {
         // ignore restricted speechSynthesis
       }
     }
-    this.emit({ active: false, speaking: false, text: '', hideText: false });
+    this.emit({ active: false, speaking: false, text: '', hideText: true });
   }
 
   public speakStep(
@@ -183,18 +183,20 @@ class WorkshopVoiceover {
       if (!this.unlocked && isResetOrInit) {
         this.pendingIntro = true;
         this.pendingIntroOption = buildOption;
-        this.showPopupOnly(text, 6200);
+        this.showPopupOnly(text, 6200, true);
         return;
       }
-      this.speak(text);
+      this.speak(text, { hideText: true });
       return;
     }
     const narrationMap = buildOption === 'tower' ? TOWER_STEP_NARRATION : STEP_NARRATION;
-    this.speak(narrationMap[stepId]);
+    this.speak(narrationMap[stepId], { hideText: true });
   }
 
   public speakCutawayInsight(buildOption: KitchenBuildOption = 'tower'): void {
-    this.speak(buildOption === 'tower' ? CUTAWAY_TOWER_NARRATION : CUTAWAY_NARRATION);
+    this.speak(buildOption === 'tower' ? CUTAWAY_TOWER_NARRATION : CUTAWAY_NARRATION, {
+      hideText: true,
+    });
   }
 
   public speakSolarStep(step: 1 | 2 | 3 | 4 | 5): void {
@@ -205,19 +207,19 @@ class WorkshopVoiceover {
     this.speak(text, options);
   }
 
-  private showPopupOnly(text: string, durationMs: number, hideText = false): void {
+  private showPopupOnly(text: string, durationMs: number, hideText = true): void {
     if (this.hideTimer !== null) {
       window.clearTimeout(this.hideTimer);
     }
     this.emit({ active: true, speaking: true, text, hideText });
     this.hideTimer = window.setTimeout(() => {
       this.hideTimer = null;
-      this.emit({ active: false, speaking: false, text: '', hideText: false });
+      this.emit({ active: false, speaking: false, text: '', hideText: true });
     }, durationMs);
   }
 
   public speak(text: string, options?: VoiceoverSpeakOptions): void {
-    const hideText = Boolean(options?.hideText);
+    const hideText = options?.hideText ?? true;
     if (this.hideTimer !== null) {
       window.clearTimeout(this.hideTimer);
       this.hideTimer = null;
@@ -248,7 +250,7 @@ class WorkshopVoiceover {
           window.clearTimeout(this.hideTimer);
           this.hideTimer = null;
         }
-        this.emit({ active: false, speaking: false, text: '', hideText: false });
+        this.emit({ active: false, speaking: false, text: '', hideText: true });
       };
 
       utter.onend = finish;

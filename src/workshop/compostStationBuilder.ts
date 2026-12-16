@@ -23,7 +23,8 @@ export type CompostAnchorTarget =
   | 'mulch_bench'
   | 'garden_door'
   | 'kitchen_door'
-  | 'solar_door';
+  | 'solar_door'
+  | 'biolab_door';
 
 export type CompostTimedAnimKind =
   | 'none'
@@ -61,7 +62,12 @@ export interface CompostStationHandle {
     isHolding: boolean
   ) => Door3ManualStepResult;
   startActionAnim: (kind: CompostTimedAnimKind) => void;
-  setDoorOpenFactors: (gardenOpen: number, kitchenOpen: number, solarOpen?: number) => void;
+  setDoorOpenFactors: (
+    gardenOpen: number,
+    kitchenOpen: number,
+    solarOpen?: number,
+    bioLabOpen?: number
+  ) => void;
   setSolarDoorWarning: (active: boolean) => void;
   setProgress: (progress: Door3ProgressState) => void;
   setWeatherState: (
@@ -262,14 +268,14 @@ export function buildCompostStation(
   // ============================================================================
   // 1. Courtyard Ground, Fencing & Return Door 2 Gate
   // ============================================================================
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(24, 24), grassMat);
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(34, 34), grassMat);
   ground.rotation.x = -Math.PI * 0.5;
   ground.position.y = -0.01;
   ground.receiveShadow = true;
   group.add(ground);
 
-  const patio = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.04, 9.6), paverMat);
-  patio.position.set(0, 0.01, -0.2);
+  const patio = new THREE.Mesh(new THREE.BoxGeometry(13.8, 0.04, 13.8), paverMat);
+  patio.position.set(0, 0.01, -0.1);
   patio.receiveShadow = true;
   group.add(patio);
 
@@ -280,10 +286,10 @@ export function buildCompostStation(
     m.receiveShadow = true;
     group.add(m);
   };
-  addFence(9.8, 1.85, 0.14, 0, 0.925, -4.95);
-  addFence(0.14, 1.85, 9.8, -4.85, 0.925, -0.1);
-  addFence(0.14, 1.85, 9.8, 4.85, 0.925, -0.1);
-  addFence(9.8, 3.0, 0.2, 0, 1.5, 4.45);
+  addFence(14.0, 1.85, 0.14, 0, 0.925, -6.95);
+  addFence(0.14, 1.85, 14.0, -6.88, 0.925, -0.1);
+  addFence(0.14, 1.85, 14.0, 6.88, 0.925, -0.1);
+  addFence(14.0, 3.0, 0.2, 0, 1.5, 6.8);
 
   const buildCompostSouthDoor = (
     xPos: number,
@@ -294,7 +300,7 @@ export function buildCompostStation(
     glassMat: THREE.Material
   ): THREE.Group => {
     const dGroup = new THREE.Group();
-    dGroup.position.set(xPos, 0, 4.38);
+    dGroup.position.set(xPos, 0, 6.72);
 
     const frameL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.34, 0.26), mats.cabinetDarkMat);
     frameL.position.set(-0.62, 1.17, 0.04);
@@ -357,9 +363,9 @@ export function buildCompostStation(
     return leafPivot;
   };
 
-  // West South Door -> Door 2: Garden Yard (-1.45)
+  // West South Door -> Door 2: Garden Yard (-3.8)
   const gardenDoorPivot = buildCompostSouthDoor(
-    -1.45,
+    -3.8,
     'DOOR 2 · GARDEN',
     'WALK BACK OUT →',
     '#34d399',
@@ -367,9 +373,9 @@ export function buildCompostStation(
     mats.pvcAcrylicWindowMat
   );
 
-  // East South Door -> Door 1: Kitchen Lab (+1.45) completing the Round Loop!
+  // Center South Door -> Door 1: Kitchen Lab (0)
   const kitchenDoorPivot = buildCompostSouthDoor(
-    1.45,
+    0,
     'DOOR 1 · KITCHEN',
     'COMPLETE LOOP →',
     '#38bdf8',
@@ -377,9 +383,19 @@ export function buildCompostStation(
     mats.pvcAcrylicWindowMat
   );
 
-  // East Fence Walk-Through Portal -> Door 4: Solar & PVC Workshop (x = 4.78, z = 2.25)
+  // East South Door -> Door 5: Bio Lab (+3.8)
+  const bioLabDoorPivot = buildCompostSouthDoor(
+    3.8,
+    'DOOR 5 · BIO LAB',
+    'NATURAL REMEDIES →',
+    '#2dd4bf',
+    0x2dd4bf,
+    mats.pvcAcrylicWindowMat
+  );
+
+  // East Fence Walk-Through Portal -> Door 4: Solar & PVC Workshop (x = 6.78, z = -2.0)
   const solarDoorGroup = new THREE.Group();
-  solarDoorGroup.position.set(4.78, 0, 2.25);
+  solarDoorGroup.position.set(6.78, 0, -2.0);
   solarDoorGroup.rotation.y = -Math.PI * 0.5;
   group.add(solarDoorGroup);
 
@@ -453,12 +469,12 @@ export function buildCompostStation(
   let solarWarningActive = false;
 
   // ============================================================================
-  // 2. WORKSTATION 1 — 2L Bottle Drip-Feeder (West: x = -2.25, z = -1.15)
+  // 2. WORKSTATION 1 — 2L Bottle Drip-Feeder (West: x = -4.0, z = -1.8)
   // ============================================================================
   const ws1Group = new THREE.Group();
-  ws1Group.position.set(-2.25, 0.03, -1.15);
+  ws1Group.position.set(-4.0, 0.03, -1.8);
   group.add(ws1Group);
-  colliders.push({ minX: -3.05, maxX: -1.45, minZ: -1.75, maxZ: -0.55 });
+  colliders.push({ minX: -4.85, maxX: -3.15, minZ: -2.45, maxZ: -1.15 });
 
   const ws1Table = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.78, 0.98), mats.butcherBlockMat);
   ws1Table.position.y = 0.39;
@@ -788,12 +804,12 @@ export function buildCompostStation(
   disposables.push(ws1Beacon.material as THREE.Material);
 
   // ============================================================================
-  // 3. WORKSTATION 2 — Bucket / Crate / Pallet Composter (Center: x = 0, z = -1.9)
+  // 3. WORKSTATION 2 — Bucket / Crate / Pallet Composter (Center: x = 0, z = -3.6)
   // ============================================================================
   const ws2Group = new THREE.Group();
-  ws2Group.position.set(0, 0.03, -1.9);
+  ws2Group.position.set(0, 0.03, -3.6);
   group.add(ws2Group);
-  colliders.push({ minX: -0.95, maxX: 0.95, minZ: -2.6, maxZ: -1.2 });
+  colliders.push({ minX: -1.0, maxX: 1.0, minZ: -4.3, maxZ: -2.9 });
 
   const ws2Pad = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.06, 1.32), fenceWoodMat);
   ws2Pad.position.y = 0.03;
@@ -1052,12 +1068,12 @@ export function buildCompostStation(
   disposables.push(ws2Beacon.material as THREE.Material);
 
   // ============================================================================
-  // 4. WORKSTATION 3 — Cardboard Mulch & Moisture Shield (East: x = 2.25, z = -1.15)
+  // 4. WORKSTATION 3 — Cardboard Mulch & Moisture Shield (East: x = 4.0, z = -1.8)
   // ============================================================================
   const ws3Group = new THREE.Group();
-  ws3Group.position.set(2.25, 0.03, -1.15);
+  ws3Group.position.set(4.0, 0.03, -1.8);
   group.add(ws3Group);
-  colliders.push({ minX: 1.45, maxX: 3.05, minZ: -1.75, maxZ: -0.55 });
+  colliders.push({ minX: 3.15, maxX: 4.85, minZ: -2.45, maxZ: -1.15 });
 
   const ws3Table = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.78, 0.98), mats.butcherBlockMat);
   ws3Table.position.y = 0.39;
@@ -1791,10 +1807,16 @@ export function buildCompostStation(
     disposables.forEach((d) => d.dispose());
   };
 
-  const setDoorOpenFactors = (gardenOpen: number, kitchenOpen: number, solarOpen = 0) => {
+  const setDoorOpenFactors = (
+    gardenOpen: number,
+    kitchenOpen: number,
+    solarOpen = 0,
+    bioLabOpen = 0
+  ) => {
     gardenDoorPivot.rotation.y = THREE.MathUtils.clamp(gardenOpen, 0, 1) * 1.25;
     kitchenDoorPivot.rotation.y = THREE.MathUtils.clamp(kitchenOpen, 0, 1) * 1.25;
     solarDoorPivot.rotation.y = THREE.MathUtils.clamp(solarOpen, 0, 1) * 1.25;
+    bioLabDoorPivot.rotation.y = THREE.MathUtils.clamp(bioLabOpen, 0, 1) * 1.25;
   };
 
   const setSolarDoorWarning = (active: boolean) => {
@@ -1807,12 +1829,13 @@ export function buildCompostStation(
     group,
     colliders,
     anchors: {
-      drip_bench: new THREE.Vector3(-2.25, 0, -1.15),
-      compost_bay: new THREE.Vector3(0, 0, -1.9),
-      mulch_bench: new THREE.Vector3(2.25, 0, -1.15),
-      garden_door: new THREE.Vector3(-1.45, 0, 4.15),
-      kitchen_door: new THREE.Vector3(1.45, 0, 4.15),
-      solar_door: new THREE.Vector3(4.35, 0, 2.25),
+      drip_bench: new THREE.Vector3(-4.0, 0, -1.8),
+      compost_bay: new THREE.Vector3(0, 0, -3.6),
+      mulch_bench: new THREE.Vector3(4.0, 0, -1.8),
+      garden_door: new THREE.Vector3(-3.8, 0, 6.28),
+      kitchen_door: new THREE.Vector3(0, 0, 6.28),
+      biolab_door: new THREE.Vector3(3.8, 0, 6.28),
+      solar_door: new THREE.Vector3(6.3, 0, -2.0),
     },
     interactableObjects,
     getRaycastTargets,

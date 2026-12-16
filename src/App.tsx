@@ -69,10 +69,12 @@ import {
 import { workshopAudio } from './workshop/audio';
 import {
   STRUCTURE_LABELS,
+  applyRemedyToModuleProtection,
   applyRemedyToPod,
+  applyUnlockedRemedyToPodSlot,
   assignCompletedKitchenBuildToPod,
   craftBioLabRemedy,
-  createDefaultGardenPods,
+  createDefaultBioLabLocalState,
   createEmptyGardenPod,
   gardenPodToTierState,
   getCrisisWindowStatus,
@@ -102,6 +104,7 @@ import type { GardenResilienceState } from './workshop/gardenYardBuilder';
 import {
   KitchenWorkshopScene,
   type WorkshopHudState,
+  type WorkshopZone,
 } from './workshop/KitchenWorkshopScene';
 import {
   RACK_MATERIAL_CATALOG,
@@ -166,18 +169,14 @@ const INITIAL_HUD_STATE: WorkshopHudState = {
   gardenTarget: null,
   compostTarget: null,
   solarTarget: null,
+  bioLabTarget: null,
   rackBuildSession: null,
   rackSubActionLabel: 'Build Rack',
   verticalRackBuildSession: null,
   verticalRackSubActionLabel: 'Build Vertical Rack',
 };
 
-const DEFAULT_BIOLAB_STATE: BioLabLocalState = {
-  pods: createDefaultGardenPods(),
-  craftedRemedy: null,
-  lastAutoAlertAtMs: null,
-  safetyChecklistDone: false,
-};
+const DEFAULT_BIOLAB_STATE: BioLabLocalState = createDefaultBioLabLocalState();
 
 function toResilienceState(profile: FarmerProfile): GardenResilienceState {
   return {
@@ -331,7 +330,7 @@ export function App() {
       if (key) {
         saveBioLabLocalState(key, next);
       }
-      sceneRef.current?.syncGardenPods(next.pods);
+      sceneRef.current?.syncBioLabState(next.pods, next.craftedRemedy, next.unlockedRemedies);
     },
     []
   );
@@ -358,7 +357,11 @@ export function App() {
           bioLabStateRef.current = nextBio;
           setBioLabState(nextBio);
           saveBioLabLocalState(currentProfile.farmerKey, nextBio);
-          sceneRef.current?.syncGardenPods(nextBio.pods);
+          sceneRef.current?.syncBioLabState(
+            nextBio.pods,
+            nextBio.craftedRemedy,
+            nextBio.unlockedRemedies
+          );
           sceneRef.current?.clearCompletedPipeSilently();
           persistProfileUpdate((prev) => ({
             ...prev,
@@ -443,11 +446,12 @@ export function App() {
           transferCompletedKitchenBuildRef.current();
         }
       },
-      onZoneChanged: (zone: ActiveZone) => {
+      onZoneChanged: (zone: WorkshopZone) => {
         setBioLabHudOverride(null);
+        const persistedZone: ActiveZone = zone === 'biolab' ? 'garden' : zone;
         persistProfileUpdate((prev) => ({
           ...prev,
-          activeZone: zone,
+          activeZone: persistedZone,
         }));
         if (zone === 'solar') {
           const stepNum = profileRef.current?.solar.step ?? 1;
@@ -570,6 +574,14 @@ export function App() {
         setCompostModalTab(workstation);
         setCompostModalOpen(true);
       },
+      onOpenBioLab: () => {
+        setRackPanelOpen(false);
+        setElNinoHubOpen(false);
+        setCompostModalOpen(false);
+        setBioLabHudOverride(null);
+        workshopAudio.playPickup();
+        setBioLabOpen(true);
+      },
       onDoor3Update: (updater, bonusLitres = 0, narration?: string) => {
         const prevProfile = profileRef.current;
         const nextDoor3Preview = prevProfile ? updater(prevProfile.door3) : null;
@@ -690,7 +702,11 @@ export function App() {
             buildOpt,
             spawnProfile.verticalRacks
           );
-          sceneRef.current?.syncGardenPods(loadedBio.pods);
+          sceneRef.current?.syncBioLabState(
+            loadedBio.pods,
+            loadedBio.craftedRemedy,
+            loadedBio.unlockedRemedies
+          );
           if (spawnProfile.kitchenStep === 'COMPLETE') {
             transferCompletedKitchenBuildRef.current(buildOpt);
           }
@@ -821,7 +837,10 @@ export function App() {
 
   const eligibleBanners = useMemo(() => {
     if (!farmerProfile) return [];
-    const activeStages = new Set<BannerStage>(['all', hudState.activeZone]);
+    const activeStages = new Set<BannerStage>([
+      'all',
+      hudState.activeZone === 'biolab' ? 'garden' : hudState.activeZone,
+    ]);
     const limit = Math.max(1, systemConfig.compostYieldCycleLimit);
     if (farmerProfile.compostYieldsSinceRefresh >= limit) {
       activeStages.add('compost_needed');
@@ -967,7 +986,11 @@ export function App() {
         buildOpt,
         spawnProfile.verticalRacks
       );
-      sceneRef.current?.syncGardenPods(loadedBio.pods);
+      sceneRef.current?.syncBioLabState(
+        loadedBio.pods,
+        loadedBio.craftedRemedy,
+        loadedBio.unlockedRemedies
+      );
       if (spawnProfile.kitchenStep === 'COMPLETE') {
         transferCompletedKitchenBuildRef.current(buildOpt);
       } else if (isReturning) {
@@ -1198,7 +1221,7 @@ export function App() {
     }
   }, []);
 
-  const handleSwitchZone = useCallback((zone: ActiveZone) => {
+  const handleSwitchZone = useCallback((zone: WorkshopZone) => {
     setRackPanelOpen(false);
     setElNinoHubOpen(false);
     setCompostModalOpen(false);
@@ -1481,8 +1504,12 @@ export function App() {
         const targetTier = prev.tiers[tierIndex];
         if (!targetTier || !targetTier.pipeInstalled || prev.jojoLitres < 3) return prev;
         const pumpEff = computeSolarTelemetry(prev.solar, prev.weatherMode).gardenPumpEfficiencyPct;
+        const pvcProt = bioLabStateRef.current.pvcTierProtections[tierIndex];
+        const effTier = pvcProt?.moistureLocked
+          ? { ...targetTier, waterDurationHours: Math.round(targetTier.waterDurationHours * 1.45) }
+          : targetTier;
         const live = computeTierLiveMetrics(
-          targetTier,
+          effTier,
           now,
           prev.weatherMode,
           prev.shadeClothInstalled,
@@ -1529,8 +1556,16 @@ export function App() {
           return prev;
         }
         const pumpEff = computeSolarTelemetry(prev.solar, prev.weatherMode).gardenPumpEfficiencyPct;
+        const vProt = bioLabStateRef.current.verticalRackProtections[slotIndex];
+        const rawSlotTier = verticalRackToTierState(targetSlot);
+        const effSlotTier = vProt?.moistureLocked
+          ? {
+              ...rawSlotTier,
+              waterDurationHours: Math.round(rawSlotTier.waterDurationHours * 1.45),
+            }
+          : rawSlotTier;
         const live = computeTierLiveMetrics(
-          verticalRackToTierState(targetSlot),
+          effSlotTier,
           now,
           prev.weatherMode,
           prev.shadeClothInstalled,
@@ -1612,7 +1647,8 @@ export function App() {
           didHarvest = true;
           harvestedCropName = tierCrop.name;
           harvestedCropShort = tierCrop.shortLabel;
-          const servingsGain = tierCrop.servingsPerHarvest;
+          const pvcBoost = bioLabStateRef.current.pvcTierProtections[tierIndex]?.yieldBoostServings ?? 0;
+          const servingsGain = tierCrop.servingsPerHarvest + pvcBoost;
           yieldQty = Math.max(1, Math.min(8, Math.round(servingsGain / 2)));
 
           const nextTiers = prev.tiers.map((t, idx) =>
@@ -1661,6 +1697,20 @@ export function App() {
         });
 
         if (!didHarvest || !updatedSnapshot) return;
+
+        if (bioLabStateRef.current.pvcTierProtections[tierIndex]?.yieldBoostServings) {
+          updateBioLabState((prevBio) => {
+            const existing = prevBio.pvcTierProtections[tierIndex];
+            if (!existing) return prevBio;
+            return {
+              ...prevBio,
+              pvcTierProtections: {
+                ...prevBio.pvcTierProtections,
+                [tierIndex]: { ...existing, yieldBoostServings: 0 },
+              },
+            };
+          });
+        }
 
         workshopAudio.playPourAndBloom();
         const savedSnapshot: FarmerProfile = updatedSnapshot;
@@ -1754,7 +1804,8 @@ export function App() {
           didHarvest = true;
           harvestedCropName = slotCrop.name;
           harvestedCropShort = slotCrop.shortLabel;
-          const servingsGain = slotCrop.servingsPerHarvest;
+          const vBoost = bioLabStateRef.current.verticalRackProtections[slotIndex]?.yieldBoostServings ?? 0;
+          const servingsGain = slotCrop.servingsPerHarvest + vBoost;
           yieldQty = Math.max(1, Math.min(8, Math.round(servingsGain / 2)));
 
           const nextVerticalRacks = prev.verticalRacks.map((slot) =>
@@ -1803,6 +1854,20 @@ export function App() {
         });
 
         if (!didHarvest || !updatedSnapshot) return;
+
+        if (bioLabStateRef.current.verticalRackProtections[slotIndex]?.yieldBoostServings) {
+          updateBioLabState((prevBio) => {
+            const existing = prevBio.verticalRackProtections[slotIndex];
+            if (!existing) return prevBio;
+            return {
+              ...prevBio,
+              verticalRackProtections: {
+                ...prevBio.verticalRackProtections,
+                [slotIndex]: { ...existing, yieldBoostServings: 0 },
+              },
+            };
+          });
+        }
 
         workshopAudio.playPourAndBloom();
         const savedSnapshot: FarmerProfile = updatedSnapshot;
@@ -2390,17 +2455,26 @@ export function App() {
   }, [updateBioLabState]);
 
   const handleCraftBioRemedy = useCallback(
-    (alertType: BioAlertType, ingredients: BioIngredientId[], targetPodIndex: 0 | 1 | 2) => {
-      const targetPod = bioLabStateRef.current.pods.find((p) => p.podIndex === targetPodIndex);
-      if (!targetPod) return;
+    (alertType: BioAlertType, ingredients: BioIngredientId[], targetPodIndex: 0 | 1 | 2 | null) => {
+      const targetPod =
+        targetPodIndex !== null
+          ? bioLabStateRef.current.pods.find((p) => p.podIndex === targetPodIndex) ?? null
+          : null;
       const crafted = craftBioLabRemedy(alertType, ingredients, targetPod, Date.now());
       if (!crafted) return;
       workshopAudio.playSnapComplete();
       updateBioLabState((prev) => ({
         ...prev,
         craftedRemedy: crafted,
+        unlockedRemedies: prev.unlockedRemedies.includes(alertType)
+          ? prev.unlockedRemedies
+          : [...prev.unlockedRemedies, alertType],
       }));
-      const msg = `${crafted.remedyName} crafted and glowing! Take it to ${crafted.targetCropName} in Pod ${crafted.targetPodIndex + 1} (${crafted.targetStructureLabel}) in Door 2 Garden.`;
+      const targetDesc =
+        crafted.targetPodIndex !== null
+          ? `Pod ${crafted.targetPodIndex + 1} (${crafted.targetStructureLabel}) and all PVC & Vertical Racks`
+          : 'all Garden Pods, PVC Pipes, and Vertical Towers';
+      const msg = `${crafted.remedyName} crafted and unlocked for ${targetDesc}! Walk through Door 2 Garden to apply it.`;
       setBioLabHudOverride(msg);
       workshopVoiceover.speakCustom(msg);
     },
@@ -2416,7 +2490,7 @@ export function App() {
     setBioLabHudOverride(null);
   }, [updateBioLabState]);
 
-  const handleGoToGardenPod = useCallback((_podIndex: 0 | 1 | 2) => {
+  const handleGoToGardenPod = useCallback((_podIndex: 0 | 1 | 2 | null) => {
     setBioLabOpen(false);
     setElNinoHubOpen(false);
     setCompostModalOpen(false);
@@ -2506,9 +2580,16 @@ export function App() {
   const handleApplyPodRemedy = useCallback(
     (podIndex: 0 | 1 | 2) => {
       const remedy = bioLabStateRef.current.craftedRemedy;
-      if (!remedy || remedy.targetPodIndex !== podIndex) return;
+      if (!remedy || (remedy.targetPodIndex !== null && remedy.targetPodIndex !== podIndex)) {
+        return;
+      }
       const now = Date.now();
-      const res = applyRemedyToPod(bioLabStateRef.current.pods, remedy, now);
+      const res = applyUnlockedRemedyToPodSlot(
+        bioLabStateRef.current.pods,
+        podIndex,
+        remedy.alertType,
+        now
+      );
       if (!res.applied) return;
       workshopAudio.playPourAndBloom();
       updateBioLabState((prev) => ({
@@ -2521,6 +2602,89 @@ export function App() {
       workshopVoiceover.speakCustom(res.resolutionMessage);
     },
     [updateBioLabState]
+  );
+
+  const handleApplyRemedyToPodSlot = useCallback(
+    (podIndex: 0 | 1 | 2, alertType: BioAlertType) => {
+      const now = Date.now();
+      const res = applyUnlockedRemedyToPodSlot(bioLabStateRef.current.pods, podIndex, alertType, now);
+      if (!res.applied) return;
+      workshopAudio.playPourAndBloom();
+      updateBioLabState((prev) => ({
+        ...prev,
+        pods: res.updatedPods,
+        craftedRemedy:
+          prev.craftedRemedy?.alertType === alertType ? null : prev.craftedRemedy,
+      }));
+      setNowMs(now);
+      setBioLabHudOverride(res.resolutionMessage);
+      workshopVoiceover.speakCustom(res.resolutionMessage);
+    },
+    [updateBioLabState]
+  );
+
+  const handleApplyRemedyToPvcTier = useCallback(
+    (tierIndex: number, alertType: BioAlertType) => {
+      const now = Date.now();
+      const res = applyRemedyToModuleProtection(
+        bioLabStateRef.current.pvcTierProtections,
+        tierIndex,
+        alertType,
+        `Pipe Rack ${tierIndex + 1}`,
+        now
+      );
+      workshopAudio.playPourAndBloom();
+      updateBioLabState((prev) => ({
+        ...prev,
+        pvcTierProtections: res.updated,
+        craftedRemedy:
+          prev.craftedRemedy?.alertType === alertType ? null : prev.craftedRemedy,
+      }));
+      if (alertType === 'el_nino_heat') {
+        persistProfileUpdate((prev) => ({
+          ...prev,
+          tiers: prev.tiers.map((t, idx) =>
+            idx === tierIndex ? { ...t, wateredAtMs: now } : t
+          ),
+        }));
+      }
+      setNowMs(now);
+      setBioLabHudOverride(res.resolutionMessage);
+      workshopVoiceover.speakCustom(res.resolutionMessage);
+    },
+    [persistProfileUpdate, updateBioLabState]
+  );
+
+  const handleApplyRemedyToVerticalRack = useCallback(
+    (slotIndex: VerticalRackSlotIndex, alertType: BioAlertType) => {
+      const now = Date.now();
+      const res = applyRemedyToModuleProtection(
+        bioLabStateRef.current.verticalRackProtections,
+        slotIndex,
+        alertType,
+        `Vertical Bay V${slotIndex + 1}`,
+        now
+      );
+      workshopAudio.playPourAndBloom();
+      updateBioLabState((prev) => ({
+        ...prev,
+        verticalRackProtections: res.updated,
+        craftedRemedy:
+          prev.craftedRemedy?.alertType === alertType ? null : prev.craftedRemedy,
+      }));
+      if (alertType === 'el_nino_heat') {
+        persistProfileUpdate((prev) => ({
+          ...prev,
+          verticalRacks: prev.verticalRacks.map((slot) =>
+            slot.slotIndex === slotIndex ? { ...slot, wateredAtMs: now } : slot
+          ),
+        }));
+      }
+      setNowMs(now);
+      setBioLabHudOverride(res.resolutionMessage);
+      workshopVoiceover.speakCustom(res.resolutionMessage);
+    },
+    [persistProfileUpdate, updateBioLabState]
   );
 
   const handleHarvestPod = useCallback(
@@ -2673,20 +2837,26 @@ export function App() {
       return voiceover.text;
     }
     if (bioLabState.craftedRemedy) {
-      return `${bioLabState.craftedRemedy.remedyName} is crafted and glowing! Go to Door 2 Garden → Pod ${bioLabState.craftedRemedy.targetPodIndex + 1} (${bioLabState.craftedRemedy.targetStructureLabel}) for ${bioLabState.craftedRemedy.targetCropName}.`;
+      if (bioLabState.craftedRemedy.targetPodIndex !== null) {
+        return `${bioLabState.craftedRemedy.remedyName} is crafted and unlocked! Head to Door 2 Garden → Pod ${bioLabState.craftedRemedy.targetPodIndex + 1} (${bioLabState.craftedRemedy.targetStructureLabel}) or any PVC/Vertical Rack.`;
+      }
+      return `${bioLabState.craftedRemedy.remedyName} is crafted and unlocked! Go to Door 2 Garden to apply it to any Pod, PVC Pipe, or Vertical Tower.`;
     }
     if (activePodAlertForHud?.activeAlert) {
-      return `${activePodAlertForHud.activeAlert.description} Open 5 Bio Lab to follow the glowing ingredient orbs.`;
+      return `${activePodAlertForHud.activeAlert.description} Walk through 5 Bio Lab to follow the glowing ingredient orbs.`;
     }
     if (hudState.activeZone === 'kitchen') {
       return `${currentStep.title}: ${currentStep.instruction}`;
     }
     if (hudState.activeZone === 'garden') {
       const occupied = bioLabState.pods.filter((p) => p.structureType !== null).length;
-      return `Outdoor Garden Pods (${occupied}/3 placed). Open Garden Pods to plant from 10 El Niño seeds, water from JoJo, or resolve alerts in 5 Bio Lab.`;
+      return `Outdoor Garden Pods (${occupied}/3 placed). Open Garden Pods to plant from 10 El Niño seeds, water from JoJo, or apply Bio Lab sprayers & boosters.`;
     }
     if (hudState.activeZone === 'compost') {
       return 'Door 3 Compost & Moisture Shield: Build a 2L drip bottle, layer a 2:1 Browns-to-Greens compost pile, and fit mulch collars.';
+    }
+    if (hudState.activeZone === 'biolab') {
+      return 'Door 5 Bio Lab: Walk to the Mixing Bench or tap Open Mixing Bench to brew DIY bug sprayers & plant boosters unlocked for Pods, PVC Pipes & Vertical Towers.';
     }
     return 'Door 4 Solar Lab: Assemble your PVC solar stand, test Series/Parallel wiring, and aim for 90%+ Optimal Solar Capture.';
   }, [
@@ -2710,28 +2880,40 @@ export function App() {
     (hudState.activeZone === 'garden' &&
       (hudState.gardenTarget === 'kitchen_door' ||
         hudState.gardenTarget === 'compost_door' ||
-        hudState.gardenTarget === 'solar_door')) ||
+        hudState.gardenTarget === 'solar_door' ||
+        hudState.gardenTarget === 'biolab_door')) ||
     (hudState.activeZone === 'compost' &&
       (hudState.compostTarget === 'garden_door' ||
         hudState.compostTarget === 'kitchen_door' ||
-        hudState.compostTarget === 'solar_door')) ||
+        hudState.compostTarget === 'solar_door' ||
+        hudState.compostTarget === 'biolab_door')) ||
     (hudState.activeZone === 'solar' &&
-      (hudState.solarTarget === 'kitchen_door' || hudState.solarTarget === 'garden_door'));
+      (hudState.solarTarget === 'kitchen_door' ||
+        hudState.solarTarget === 'garden_door' ||
+        hudState.solarTarget === 'biolab_door')) ||
+    (hudState.activeZone === 'biolab' &&
+      (hudState.bioLabTarget === 'kitchen_door' ||
+        hudState.bioLabTarget === 'garden_door' ||
+        hudState.bioLabTarget === 'compost_door'));
 
   const dualActionLabel =
     hudState.activeZone === 'garden'
-      ? hudState.gardenTarget === 'solar_door'
-        ? 'Walk Through → Door 4 Solar Lab'
-        : hudState.gardenTarget === 'compost_door'
-          ? 'Walk Through → Door 3 Compost'
-          : hudState.gardenTarget === 'kitchen_door'
-            ? 'Walk Through → Door 1 Kitchen'
-            : hudState.gardenTarget === 'jojo'
-              ? 'JoJo Rain Tank'
-              : hudState.gardenTarget === 'weather'
-                ? 'El Niño Forecast'
-                : hudState.targetLabel
-      : hudState.activeZone === 'compost' || hudState.activeZone === 'solar'
+      ? hudState.gardenTarget === 'biolab_door'
+        ? 'Walk Through → Door 5 Bio Lab'
+        : hudState.gardenTarget === 'solar_door'
+          ? 'Walk Through → Door 4 Solar Lab'
+          : hudState.gardenTarget === 'compost_door'
+            ? 'Walk Through → Door 3 Compost'
+            : hudState.gardenTarget === 'kitchen_door'
+              ? 'Walk Through → Door 1 Kitchen'
+              : hudState.gardenTarget === 'jojo'
+                ? 'JoJo Rain Tank'
+                : hudState.gardenTarget === 'weather'
+                  ? 'El Niño Forecast'
+                  : hudState.targetLabel
+      : hudState.activeZone === 'compost' ||
+          hudState.activeZone === 'solar' ||
+          hudState.activeZone === 'biolab'
         ? hudState.targetLabel
         : currentStep.actionLabel;
 
@@ -2739,7 +2921,8 @@ export function App() {
     hudState.activeZone === 'garden'
       ? hudState.gardenTarget === 'compost_door' ||
         hudState.gardenTarget === 'kitchen_door' ||
-        hudState.gardenTarget === 'solar_door'
+        hudState.gardenTarget === 'solar_door' ||
+        hudState.gardenTarget === 'biolab_door'
         ? dualActionLabel
         : (hudState.verticalRackBuildSession &&
               hudState.verticalRackBuildSession.activeSlotIndex !== null) ||
@@ -2845,6 +3028,7 @@ export function App() {
             onOpenAdminDocs={() => setDocsModalOpen(true)}
             gardenPods={bioLabState.pods}
             craftedRemedy={bioLabState.craftedRemedy}
+            bioLabUnlockedRemedies={bioLabState.unlockedRemedies}
             bioLabOpen={bioLabOpen}
             onOpenBioLab={handleOpenBioLab}
             crisisStatus={crisisStatus}
@@ -3372,9 +3556,15 @@ export function App() {
           onSwitchToCompost={() => handleGuideToDoor('compost')}
           gardenPods={bioLabState.pods}
           craftedRemedy={bioLabState.craftedRemedy}
+          unlockedRemedies={bioLabState.unlockedRemedies}
+          pvcTierProtections={bioLabState.pvcTierProtections}
+          verticalRackProtections={bioLabState.verticalRackProtections}
           onPlantPodSeed={handlePlantPodSeed}
           onWaterPod={handleWaterPod}
           onApplyPodRemedy={handleApplyPodRemedy}
+          onApplyRemedyToPodSlot={handleApplyRemedyToPodSlot}
+          onApplyRemedyToPvcTier={handleApplyRemedyToPvcTier}
+          onApplyRemedyToVerticalRack={handleApplyRemedyToVerticalRack}
           onHarvestPod={handleHarvestPod}
           onClearPod={handleClearPod}
           onOpenBioLab={() => handleOpenBioLab()}
@@ -3390,6 +3580,7 @@ export function App() {
           open={bioLabOpen}
           pods={bioLabState.pods}
           craftedRemedy={bioLabState.craftedRemedy}
+          unlockedRemedies={bioLabState.unlockedRemedies}
           crisisStatus={crisisStatus}
           hudGuidanceText={hudInstructionText}
           profESpeaking={voiceover.speaking}

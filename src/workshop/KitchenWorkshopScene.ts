@@ -48,8 +48,16 @@ import {
   type VerticalRackSlotIndex,
   type VerticalTowerRackSlot,
 } from './verticalRacks';
-import { createDefaultGardenPods, type GardenPodSlot } from './bioLabData';
+import { buildBioLabRoom, type BioLabRoomHandle, type BioLabTargetKind } from './bioLabRoomBuilder';
+import {
+  createDefaultGardenPods,
+  type BioAlertType,
+  type CraftedRemedyItem,
+  type GardenPodSlot,
+} from './bioLabData';
 import { workshopVoiceover } from './voiceover';
+
+export type WorkshopZone = ActiveZone | 'biolab';
 
 export type GardenTargetKind =
   | 'rack'
@@ -59,11 +67,12 @@ export type GardenTargetKind =
   | 'kitchen_door'
   | 'compost_door'
   | 'solar_door'
+  | 'biolab_door'
   | null;
 export type CompostTargetKind = CompostAnchorTarget | null;
 
 export interface WorkshopHudState {
-  activeZone: ActiveZone;
+  activeZone: WorkshopZone;
   kitchenBuildOption: KitchenBuildOption;
   stepId: BuildStepId;
   toolId: ToolId;
@@ -80,6 +89,7 @@ export interface WorkshopHudState {
   gardenTarget: GardenTargetKind;
   compostTarget: CompostTargetKind;
   solarTarget: SolarTargetKind;
+  bioLabTarget: BioLabTargetKind;
   rackBuildSession: RackBuildSessionState | null;
   rackSubActionLabel: string;
   verticalRackBuildSession: VerticalRackBuildSessionState | null;
@@ -87,27 +97,27 @@ export interface WorkshopHudState {
 }
 
 const ROOM_BOUNDS = {
-  minX: -4.2,
-  maxX: 8.55,
-  minZ: -4.05,
-  maxZ: 4.14,
+  minX: -6.28,
+  maxX: 12.35,
+  minZ: -5.85,
+  maxZ: 5.85,
 };
 
 const GARDEN_BOUNDS = {
-  minX: -4.45,
-  maxX: 4.45,
-  minZ: -3.95,
-  maxZ: 4.22,
+  minX: -6.42,
+  maxX: 6.42,
+  minZ: -6.42,
+  maxZ: 6.42,
 };
 
 const PLAYER_EYE_Y = 1.62;
 const PLAYER_RADIUS = 0.34;
-const WALK_SPEED = 3.05;
+const WALK_SPEED = 3.85;
 
 export interface SceneCallbacks {
   onHudChange: (state: WorkshopHudState) => void;
   onKitchenStepPersisted: (step: BuildStepId) => void;
-  onZoneChanged: (zone: ActiveZone) => void;
+  onZoneChanged: (zone: WorkshopZone) => void;
   onOpenRackManager: (initialTab?: 'pods' | 'horizontal' | 'vertical') => void;
   onConfirm3DRackBuild: (rackIndex: number, materialId: RackMaterialId, quickBuilt: boolean) => void;
   onConfirm3DVerticalRackBuild: (
@@ -118,6 +128,7 @@ export interface SceneCallbacks {
   onDeployReadyVerticalTower?: (slotIndex: VerticalRackSlotIndex) => void;
   onOpenElNinoHub: () => void;
   onOpenCompostStation: (workstation?: 1 | 2 | 3) => void;
+  onOpenBioLab: () => void;
   onDoor3Update: (
     updater: (prev: Door3ProgressState) => Door3ProgressState,
     bonusLitres?: number,
@@ -146,6 +157,7 @@ export class KitchenWorkshopScene {
   private garden!: GardenYardHandle;
   private compost!: CompostStationHandle;
   private solar!: SolarWorkshopHandle;
+  private biolab!: BioLabRoomHandle;
 
   private get rig(): HydroponicRigHandle {
     return this.kitchenBuildOption === 'tower' ? this.towerRig : this.horizontalRig;
@@ -167,7 +179,7 @@ export class KitchenWorkshopScene {
   private actionHeld = false;
 
   // Workflow state
-  private activeZone: ActiveZone = 'kitchen';
+  private activeZone: WorkshopZone = 'kitchen';
   private kitchenBuildOption: KitchenBuildOption = 'tower';
   private stepId: BuildStepId = 'GET_SAW';
   private toolId: ToolId = 'none';
@@ -179,6 +191,7 @@ export class KitchenWorkshopScene {
   private gardenTarget: GardenTargetKind = null;
   private compostTarget: CompostTargetKind = null;
   private solarTarget: SolarTargetKind = null;
+  private bioLabTarget: BioLabTargetKind = null;
   private solarState: SolarProgressState = { ...DEFAULT_SOLAR_PROGRESS };
   private door3Progress: Door3ProgressState = { ...DEFAULT_DOOR3_PROGRESS };
   private resilience: GardenResilienceState = {
@@ -218,6 +231,7 @@ export class KitchenWorkshopScene {
   private lastGardenTarget: GardenTargetKind = null;
   private lastCompostTarget: CompostTargetKind = null;
   private lastSolarTarget: SolarTargetKind = null;
+  private lastBioLabTarget: BioLabTargetKind = null;
   private lastRackBuildSig = '';
   private lastVerticalBuildSig = '';
 
@@ -310,32 +324,34 @@ export class KitchenWorkshopScene {
     this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight(0xfff5e4, 1.35);
-    this.sunLight.position.set(-1.9, 4.2, -5.2);
+    this.sunLight.position.set(-2.6, 5.8, -7.2);
     this.sunLight.target.position.set(0, 0.9, 0);
     this.scene.add(this.sunLight.target);
     if (!this.isSoftwareGl) {
       this.sunLight.castShadow = true;
       this.sunLight.shadow.mapSize.set(1024, 1024);
       this.sunLight.shadow.camera.near = 0.5;
-      this.sunLight.shadow.camera.far = 16;
-      this.sunLight.shadow.camera.left = -5;
-      this.sunLight.shadow.camera.right = 5;
-      this.sunLight.shadow.camera.top = 5;
-      this.sunLight.shadow.camera.bottom = -5;
+      this.sunLight.shadow.camera.far = 26;
+      this.sunLight.shadow.camera.left = -9.5;
+      this.sunLight.shadow.camera.right = 9.5;
+      this.sunLight.shadow.camera.top = 9.5;
+      this.sunLight.shadow.camera.bottom = -9.5;
       this.sunLight.shadow.bias = -0.0005;
     }
     this.scene.add(this.sunLight);
 
     (
       [
-        [-0.68, 0],
-        [0.68, 0],
-        [6.65, -0.58],
-        [6.65, 0.58],
+        [-3.2, -2.0],
+        [3.2, -2.0],
+        [-3.2, 2.2],
+        [3.2, 2.2],
+        [9.75, -1.6],
+        [9.75, 1.6],
       ] as const
     ).forEach(([px, pz]) => {
-      const pLight = new THREE.PointLight(0xffdfb0, 2.2, 7.8, 1.45);
-      pLight.position.set(px, 2.22, pz);
+      const pLight = new THREE.PointLight(0xffdfb0, 2.2, 13.5, 1.4);
+      pLight.position.set(px, 2.38, pz);
       this.scene.add(pLight);
     });
 
@@ -351,7 +367,7 @@ export class KitchenWorkshopScene {
     this.scene.add(this.room.group);
 
     this.towerRig = buildVerticalTowerRig(this.mats, maxAniso, this.sponsorController);
-    this.towerRig.group.position.set(6.65, 0, 0);
+    this.towerRig.group.position.set(9.75, 0, 0);
     this.towerRig.group.rotation.y = -Math.PI * 0.5;
     this.scene.add(this.towerRig.group);
 
@@ -369,6 +385,10 @@ export class KitchenWorkshopScene {
     this.solar = buildSolarWorkshop(this.mats, maxAniso);
     this.solar.group.visible = false;
     this.scene.add(this.solar.group);
+
+    this.biolab = buildBioLabRoom(this.mats, maxAniso);
+    this.biolab.group.visible = false;
+    this.scene.add(this.biolab.group);
   }
 
   private bindEvents(): void {
@@ -452,7 +472,7 @@ export class KitchenWorkshopScene {
 
   // Hydration from Firestore Farmer Profile
   public applySavedProfile(
-    zone: ActiveZone,
+    zone: WorkshopZone,
     kitchenStep: BuildStepId,
     rackSize: number,
     tiers: TierSaveState[],
@@ -520,6 +540,10 @@ export class KitchenWorkshopScene {
         workshopVoiceover.speakCustom(
           'Welcome to Door 3: Recycling & Composting Station! Prevention is better than cure—build a 2L drip bottle, compost pile, and mulch shield.'
         );
+      } else if (zone === 'biolab') {
+        workshopVoiceover.speakCustom(
+          'Welcome to Door 5: Natural Bio Lab! Select natural ingredients from the racks to craft sprays, boosters, and moisture shields for your Garden Pods and PVC racks.'
+        );
       } else {
         workshopVoiceover.speakSolarStep(this.solarState.step);
       }
@@ -529,11 +553,11 @@ export class KitchenWorkshopScene {
   private applyKitchenOptionCamera(): void {
     if (this.activeZone !== 'kitchen') return;
     if (this.kitchenBuildOption === 'tower') {
-      this.camera.position.set(3.85, PLAYER_EYE_Y, 0.25);
+      this.camera.position.set(6.4, PLAYER_EYE_Y, 0.35);
       this.yaw = -Math.PI * 0.48;
       this.pitch = -0.09;
     } else {
-      this.camera.position.set(0, PLAYER_EYE_Y, 3.08);
+      this.camera.position.set(0, PLAYER_EYE_Y, 3.8);
       this.yaw = 0;
       this.pitch = -0.09;
     }
@@ -643,6 +667,17 @@ export class KitchenWorkshopScene {
 
   public syncGardenPods(pods: GardenPodSlot[]): void {
     this.latestGardenPods = [...pods];
+    this.refreshGardenVisuals();
+    this.emitState(true);
+  }
+
+  public syncBioLabState(
+    pods: GardenPodSlot[],
+    craftedRemedy: CraftedRemedyItem | null,
+    unlockedRemedies: BioAlertType[]
+  ): void {
+    this.latestGardenPods = [...pods];
+    this.biolab.setBioLabState(pods, craftedRemedy, unlockedRemedies);
     this.refreshGardenVisuals();
     this.emitState(true);
   }
@@ -770,7 +805,7 @@ export class KitchenWorkshopScene {
     this.subProgress = 0;
 
     if (focusCamera && this.activeZone === 'garden') {
-      this.camera.position.set(0, PLAYER_EYE_Y, 0.92);
+      this.camera.position.set(2.2, PLAYER_EYE_Y, 0.85);
       this.yaw = 0;
       this.pitch = -0.1;
       this.camera.rotation.y = this.yaw;
@@ -813,7 +848,7 @@ export class KitchenWorkshopScene {
     this.subProgress = 0;
 
     if (this.activeZone === 'garden' && this.camera.position.z > 1.35) {
-      this.camera.position.set(0, PLAYER_EYE_Y, 0.92);
+      this.camera.position.set(2.2, PLAYER_EYE_Y, 0.85);
       this.yaw = 0;
       this.pitch = -0.1;
       this.camera.rotation.y = this.yaw;
@@ -888,8 +923,8 @@ export class KitchenWorkshopScene {
     this.subProgress = 0;
 
     if (focusCamera && this.activeZone === 'garden') {
-      const slotWorldZ = 1.03 + (targetIdx - 1) * 1.04;
-      this.camera.position.set(-1.35, PLAYER_EYE_Y, slotWorldZ);
+      const slotWorldZ = -1.2 + (targetIdx - 1) * 1.45;
+      this.camera.position.set(-1.95, PLAYER_EYE_Y, slotWorldZ);
       this.yaw = Math.PI * 0.5;
       this.pitch = -0.14;
       this.camera.rotation.y = this.yaw;
@@ -942,8 +977,8 @@ export class KitchenWorkshopScene {
     this.subProgress = 0;
 
     if (this.activeZone === 'garden') {
-      const slotWorldZ = 1.03 + (slotIdx - 1) * 1.04;
-      this.camera.position.set(-1.35, PLAYER_EYE_Y, slotWorldZ);
+      const slotWorldZ = -1.2 + (slotIdx - 1) * 1.45;
+      this.camera.position.set(-1.95, PLAYER_EYE_Y, slotWorldZ);
       this.yaw = Math.PI * 0.5;
       this.pitch = -0.14;
       this.camera.rotation.y = this.yaw;
@@ -1108,37 +1143,47 @@ export class KitchenWorkshopScene {
     this.applyWindowAndLightingMood();
   }
 
-  public switchZone(zone: ActiveZone, persist = true): void {
+  public switchZone(zone: WorkshopZone, persist = true): void {
     this.activeZone = zone;
     this.doorCooldownUntilMs = performance.now() + 1350;
     const isKitchen = zone === 'kitchen';
     const isGarden = zone === 'garden';
     const isCompost = zone === 'compost';
     const isSolar = zone === 'solar';
+    const isBioLab = zone === 'biolab';
 
     this.room.group.visible = isKitchen;
     this.syncKitchenRigVisibility();
     this.garden.group.visible = isGarden;
     this.compost.group.visible = isCompost;
     this.solar.group.visible = isSolar;
-    this.room.setDoorOpenFactors(0, 0);
-    this.garden.setDoorOpenFactors(0, 0, 0);
-    this.compost.setDoorOpenFactors(0, 0, 0);
-    this.solar.setDoorOpenFactors(0, 0);
+    this.biolab.group.visible = isBioLab;
+    this.room.setDoorOpenFactors(0, 0, 0);
+    this.garden.setDoorOpenFactors(0, 0, 0, 0);
+    this.compost.setDoorOpenFactors(0, 0, 0, 0);
+    this.solar.setDoorOpenFactors(0, 0, 0);
+    this.biolab.setDoorOpenFactors(0, 0, 0);
 
     if (isKitchen) {
       this.scene.background = new THREE.Color(0x212830);
       this.scene.fog = null;
       this.applyWindowAndLightingMood();
       this.applyKitchenOptionCamera();
+    } else if (isBioLab) {
+      this.scene.background = new THREE.Color(0x1e293b);
+      this.scene.fog = null;
+      this.applyWindowAndLightingMood();
+      this.camera.position.set(0, PLAYER_EYE_Y, 3.2);
+      this.yaw = 0;
+      this.pitch = -0.09;
     } else if (isSolar) {
       this.applyGardenAtmosphere();
-      this.camera.position.set(0, PLAYER_EYE_Y, 2.75);
+      this.camera.position.set(0, PLAYER_EYE_Y, 3.8);
       this.yaw = 0;
-      this.pitch = -0.10;
+      this.pitch = -0.1;
     } else {
       this.applyGardenAtmosphere();
-      this.camera.position.set(0, PLAYER_EYE_Y, 2.25);
+      this.camera.position.set(0, PLAYER_EYE_Y, 3.4);
       this.yaw = 0;
       this.pitch = -0.11;
     }
@@ -1210,7 +1255,8 @@ export class KitchenWorkshopScene {
       if (
         this.gardenTarget === 'kitchen_door' ||
         this.gardenTarget === 'compost_door' ||
-        this.gardenTarget === 'solar_door'
+        this.gardenTarget === 'solar_door' ||
+        this.gardenTarget === 'biolab_door'
       ) {
         return;
       } else if (this.gardenTarget === 'jojo' || this.gardenTarget === 'weather') {
@@ -1245,6 +1291,31 @@ export class KitchenWorkshopScene {
       return;
     }
 
+    if (this.activeZone === 'biolab') {
+      if (
+        this.bioLabTarget === 'kitchen_door' ||
+        this.bioLabTarget === 'garden_door' ||
+        this.bioLabTarget === 'compost_door'
+      ) {
+        return;
+      }
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        this.ndcPointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        this.ndcPointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+        this.raycaster.setFromCamera(this.ndcPointer, this.camera);
+        const hits = this.raycaster.intersectObjects(this.biolab.interactableObjects, true);
+        if (hits.length > 0 && hits[0].object.userData.bioLabTarget === 'mixing_bench') {
+          this.callbacks.onOpenBioLab();
+          return;
+        }
+      }
+      if (this.bioLabTarget === 'mixing_bench') {
+        this.callbacks.onOpenBioLab();
+      }
+      return;
+    }
+
     if (this.activeZone === 'solar') {
       const rect = this.renderer.domElement.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
@@ -1254,13 +1325,23 @@ export class KitchenWorkshopScene {
         const hits = this.raycaster.intersectObjects(this.solar.interactableObjects, true);
         if (hits.length > 0) {
           const hitTarget = (hits[0].object.userData.solarTarget as SolarTargetKind) ?? null;
-          if (hitTarget && hitTarget !== 'kitchen_door' && hitTarget !== 'garden_door') {
+          if (
+            hitTarget &&
+            hitTarget !== 'kitchen_door' &&
+            hitTarget !== 'garden_door' &&
+            hitTarget !== 'biolab_door'
+          ) {
             this.callbacks.onSolarAction?.(hitTarget);
             return;
           }
         }
       }
-      if (this.solarTarget && this.solarTarget !== 'kitchen_door' && this.solarTarget !== 'garden_door') {
+      if (
+        this.solarTarget &&
+        this.solarTarget !== 'kitchen_door' &&
+        this.solarTarget !== 'garden_door' &&
+        this.solarTarget !== 'biolab_door'
+      ) {
         this.callbacks.onSolarAction?.(this.solarTarget);
       }
       return;
@@ -1271,7 +1352,8 @@ export class KitchenWorkshopScene {
       if (
         this.compostTarget === 'garden_door' ||
         this.compostTarget === 'kitchen_door' ||
-        this.compostTarget === 'solar_door'
+        this.compostTarget === 'solar_door' ||
+        this.compostTarget === 'biolab_door'
       ) {
         return;
       }
@@ -1360,6 +1442,12 @@ export class KitchenWorkshopScene {
       workshopVoiceover.speakSolarStep(this.solarState.step);
       return;
     }
+    if (this.activeZone === 'biolab') {
+      workshopVoiceover.speakCustom(
+        'Welcome to Door 5: Natural Bio Lab! Craft organic sprays, potassium tea, or moisture-lock mixes to protect any Garden Pod or PVC pipe rack.'
+      );
+      return;
+    }
     workshopVoiceover.speakStep(this.stepId, false, this.kitchenBuildOption);
   }
 
@@ -1393,7 +1481,8 @@ export class KitchenWorkshopScene {
       if (
         this.gardenTarget === 'kitchen_door' ||
         this.gardenTarget === 'compost_door' ||
-        this.gardenTarget === 'solar_door'
+        this.gardenTarget === 'solar_door' ||
+        this.gardenTarget === 'biolab_door'
       ) {
         return;
       } else if (this.gardenTarget === 'jojo' || this.gardenTarget === 'weather') {
@@ -1434,11 +1523,24 @@ export class KitchenWorkshopScene {
       return;
     }
 
+    if (this.activeZone === 'biolab') {
+      if (
+        this.bioLabTarget === 'kitchen_door' ||
+        this.bioLabTarget === 'garden_door' ||
+        this.bioLabTarget === 'compost_door'
+      ) {
+        return;
+      }
+      this.callbacks.onOpenBioLab();
+      return;
+    }
+
     if (this.activeZone === 'solar') {
       if (
         this.solarTarget &&
         this.solarTarget !== 'kitchen_door' &&
-        this.solarTarget !== 'garden_door'
+        this.solarTarget !== 'garden_door' &&
+        this.solarTarget !== 'biolab_door'
       ) {
         this.callbacks.onSolarAction?.(this.solarTarget);
       }
@@ -1449,7 +1551,8 @@ export class KitchenWorkshopScene {
       if (
         this.compostTarget === 'garden_door' ||
         this.compostTarget === 'kitchen_door' ||
-        this.compostTarget === 'solar_door'
+        this.compostTarget === 'solar_door' ||
+        this.compostTarget === 'biolab_door'
       ) {
         return;
       }
@@ -1691,6 +1794,9 @@ export class KitchenWorkshopScene {
     if (this.activeZone === 'solar') {
       return this.solarTarget !== null;
     }
+    if (this.activeZone === 'biolab') {
+      return this.bioLabTarget !== null;
+    }
     const zoneId = getBuildStepDef(this.stepId, this.kitchenBuildOption).targetZone;
     const anchor = this.room.targetZones[zoneId];
     const dx = this.camera.position.x - anchor.position.x;
@@ -1729,25 +1835,31 @@ export class KitchenWorkshopScene {
       px - this.garden.solarDoorAnchor.x,
       pz - this.garden.solarDoorAnchor.z
     );
+    const distBioDoor = Math.hypot(
+      px - this.garden.bioLabDoorAnchor.x,
+      pz - this.garden.bioLabDoorAnchor.z
+    );
 
     // Closest-point distance from player to the Vertical Tower 3-Rack West Patio Deck
-    const vClampedX = THREE.MathUtils.clamp(px, -3.65, -2.45);
-    const vClampedZ = THREE.MathUtils.clamp(pz, -0.62, 2.68);
+    const vClampedX = THREE.MathUtils.clamp(px, -4.58, -3.02);
+    const vClampedZ = THREE.MathUtils.clamp(pz, -3.45, 1.05);
     const distVerticalZone = Math.hypot(px - vClampedX, pz - vClampedZ);
 
-    if (distSolarDoor <= 2.0) {
+    if (distBioDoor <= 2.1) {
+      this.gardenTarget = 'biolab_door';
+    } else if (distSolarDoor <= 2.1) {
       this.gardenTarget = 'solar_door';
     } else if (distCompostDoor <= 2.1) {
       this.gardenTarget = 'compost_door';
     } else if (distDoor <= 2.1) {
       this.gardenTarget = 'kitchen_door';
-    } else if (distJojo <= 1.75) {
+    } else if (distJojo <= 2.1) {
       this.gardenTarget = 'jojo';
-    } else if (distWeather <= 1.45) {
+    } else if (distWeather <= 1.85) {
       this.gardenTarget = 'weather';
-    } else if (distVerticalZone <= 1.45) {
+    } else if (distVerticalZone <= 1.75) {
       this.gardenTarget = 'vertical_racks';
-    } else if (distRack <= 3.1) {
+    } else if (distRack <= 2.8) {
       this.gardenTarget = 'rack';
     } else {
       this.gardenTarget = null;
@@ -1783,18 +1895,24 @@ export class KitchenWorkshopScene {
       this.camera.position.x - this.compost.anchors.solar_door.x,
       this.camera.position.z - this.compost.anchors.solar_door.z
     );
+    const distBioDoor = Math.hypot(
+      this.camera.position.x - this.compost.anchors.biolab_door.x,
+      this.camera.position.z - this.compost.anchors.biolab_door.z
+    );
 
-    if (distSolarDoor <= 2.0) {
+    if (distBioDoor <= 2.1) {
+      this.compostTarget = 'biolab_door';
+    } else if (distSolarDoor <= 2.1) {
       this.compostTarget = 'solar_door';
     } else if (distGardenDoor <= 2.1) {
       this.compostTarget = 'garden_door';
     } else if (distKitchenDoor <= 2.1) {
       this.compostTarget = 'kitchen_door';
-    } else if (distDrip <= 2.35) {
+    } else if (distDrip <= 2.65) {
       this.compostTarget = 'drip_bench';
-    } else if (distCompost <= 2.45) {
+    } else if (distCompost <= 2.75) {
       this.compostTarget = 'compost_bay';
-    } else if (distMulch <= 2.35) {
+    } else if (distMulch <= 2.65) {
       this.compostTarget = 'mulch_bench';
     } else {
       this.compostTarget = null;
@@ -1815,23 +1933,63 @@ export class KitchenWorkshopScene {
     const dTel = Math.hypot(px - this.solar.anchors.telemetry.x, pz - this.solar.anchors.telemetry.z);
     const dKDoor = Math.hypot(px - this.solar.anchors.kitchen_door.x, pz - this.solar.anchors.kitchen_door.z);
     const dGDoor = Math.hypot(px - this.solar.anchors.garden_door.x, pz - this.solar.anchors.garden_door.z);
+    const dBioDoor = Math.hypot(px - this.solar.anchors.biolab_door.x, pz - this.solar.anchors.biolab_door.z);
 
-    if (dKDoor <= 2.0) {
+    if (dKDoor <= 2.1) {
       this.solarTarget = 'kitchen_door';
-    } else if (dGDoor <= 2.0) {
+    } else if (dGDoor <= 2.1) {
       this.solarTarget = 'garden_door';
-    } else if (dWash <= 1.85) {
+    } else if (dBioDoor <= 2.1) {
+      this.solarTarget = 'biolab_door';
+    } else if (dWash <= 2.1) {
       this.solarTarget = 'wash_tool';
-    } else if (dTel <= 2.05) {
+    } else if (dTel <= 2.25) {
       this.solarTarget = 'telemetry';
-    } else if (dBench <= 2.45) {
+    } else if (dBench <= 2.75) {
       this.solarTarget = 'workbench';
-    } else if (dWiring <= 2.55) {
+    } else if (dWiring <= 2.95) {
       this.solarTarget = 'wiring_wall';
-    } else if (dMount <= 2.45) {
+    } else if (dMount <= 2.75) {
       this.solarTarget = 'mount_zone';
     } else {
       this.solarTarget = null;
+    }
+  }
+
+  private updateBioLabProximity(): void {
+    if (this.activeZone !== 'biolab') {
+      this.bioLabTarget = null;
+      return;
+    }
+    const px = this.camera.position.x;
+    const pz = this.camera.position.z;
+    const dBench = Math.hypot(
+      px - this.biolab.anchors.mixing_bench.x,
+      pz - this.biolab.anchors.mixing_bench.z
+    );
+    const dKDoor = Math.hypot(
+      px - this.biolab.anchors.kitchen_door.x,
+      pz - this.biolab.anchors.kitchen_door.z
+    );
+    const dGDoor = Math.hypot(
+      px - this.biolab.anchors.garden_door.x,
+      pz - this.biolab.anchors.garden_door.z
+    );
+    const dCDoor = Math.hypot(
+      px - this.biolab.anchors.compost_door.x,
+      pz - this.biolab.anchors.compost_door.z
+    );
+
+    if (dKDoor <= 2.1) {
+      this.bioLabTarget = 'kitchen_door';
+    } else if (dGDoor <= 2.1) {
+      this.bioLabTarget = 'garden_door';
+    } else if (dCDoor <= 2.1) {
+      this.bioLabTarget = 'compost_door';
+    } else if (dBench <= 3.6) {
+      this.bioLabTarget = 'mixing_bench';
+    } else {
+      this.bioLabTarget = null;
     }
   }
 
@@ -2077,6 +2235,7 @@ export class KitchenWorkshopScene {
     if (this.compostTarget === 'garden_door') return 'Walk Through → Door 2 Garden';
     if (this.compostTarget === 'kitchen_door') return 'Walk Through → Door 1 Kitchen';
     if (this.compostTarget === 'solar_door') return 'Walk Through → Door 4 Solar Lab';
+    if (this.compostTarget === 'biolab_door') return 'Walk Through → Door 5 Bio Lab';
     if (this.compostTarget === 'drip_bench') {
       const s = this.door3Progress.dripStep;
       if (s === 0) return 'Pick 2L Bottle';
@@ -2109,12 +2268,20 @@ export class KitchenWorkshopScene {
   private getSolarActionLabel(): string {
     if (this.solarTarget === 'kitchen_door') return 'Walk Through → Door 1 Kitchen';
     if (this.solarTarget === 'garden_door') return 'Walk Through → Door 2 Garden';
+    if (this.solarTarget === 'biolab_door') return 'Walk Through → Door 5 Bio Lab';
     if (this.solarTarget === 'wash_tool') return 'Wash & Wipe Dust Off Panels';
     if (this.solarTarget === 'telemetry') return 'Inspect Solar Telemetry Screen';
     if (this.solarTarget === 'workbench') return 'Assembly Bench (PVC & PV Panel)';
     if (this.solarTarget === 'wiring_wall') return 'Wiring Wall & Digital Multimeter';
     if (this.solarTarget === 'mount_zone') return 'Sunlit Solar Mount & Tilt Rig';
     return 'Build & Aim Your Solar Rig';
+  }
+
+  private getBioLabActionLabel(): string {
+    if (this.bioLabTarget === 'kitchen_door') return 'Walk Through → Door 1 Kitchen';
+    if (this.bioLabTarget === 'garden_door') return 'Walk Through → Door 2 Garden';
+    if (this.bioLabTarget === 'compost_door') return 'Walk Through → Door 3 Compost';
+    return 'Open Mixing Bench & Craft Remedies';
   }
 
   private emitState(force = false): void {
@@ -2136,6 +2303,7 @@ export class KitchenWorkshopScene {
       this.gardenTarget === this.lastGardenTarget &&
       this.compostTarget === this.lastCompostTarget &&
       this.solarTarget === this.lastSolarTarget &&
+      this.bioLabTarget === this.lastBioLabTarget &&
       rackSessionSig === this.lastRackBuildSig &&
       verticalBuildSig === this.lastVerticalBuildSig &&
       !progressChanged
@@ -2150,6 +2318,7 @@ export class KitchenWorkshopScene {
     this.lastGardenTarget = this.gardenTarget;
     this.lastCompostTarget = this.compostTarget;
     this.lastSolarTarget = this.solarTarget;
+    this.lastBioLabTarget = this.bioLabTarget;
     this.lastRackBuildSig = rackSessionSig;
     this.lastVerticalBuildSig = verticalBuildSig;
 
@@ -2188,24 +2357,28 @@ export class KitchenWorkshopScene {
 
     const targetLabel =
       this.activeZone === 'garden'
-        ? this.gardenTarget === 'solar_door'
-          ? 'Walk Through → Door 4 Solar Lab'
-          : this.gardenTarget === 'compost_door'
-            ? 'Walk Through → Door 3 Compost'
-            : this.gardenTarget === 'kitchen_door'
-              ? 'Walk Through → Door 1 Kitchen'
-              : this.gardenTarget === 'jojo'
-                ? 'JoJo Rain Tank'
-                : this.gardenTarget === 'weather'
-                  ? 'El Niño Forecast'
-                  : this.gardenTarget === 'vertical_racks'
-                    ? verticalSpaceLabel
-                    : gardenRackLabel
+        ? this.gardenTarget === 'biolab_door'
+          ? 'Walk Through → Door 5 Bio Lab'
+          : this.gardenTarget === 'solar_door'
+            ? 'Walk Through → Door 4 Solar Lab'
+            : this.gardenTarget === 'compost_door'
+              ? 'Walk Through → Door 3 Compost'
+              : this.gardenTarget === 'kitchen_door'
+                ? 'Walk Through → Door 1 Kitchen'
+                : this.gardenTarget === 'jojo'
+                  ? 'JoJo Rain Tank'
+                  : this.gardenTarget === 'weather'
+                    ? 'El Niño Forecast'
+                    : this.gardenTarget === 'vertical_racks'
+                      ? verticalSpaceLabel
+                      : gardenRackLabel
         : this.activeZone === 'compost'
           ? this.getCompostActionLabel()
           : this.activeZone === 'solar'
             ? this.getSolarActionLabel()
-            : this.room.targetZones[stepDef.targetZone].label;
+            : this.activeZone === 'biolab'
+              ? this.getBioLabActionLabel()
+              : this.room.targetZones[stepDef.targetZone].label;
 
     const clonedRackSession: RackBuildSessionState | null = this.rackBuildSession
       ? {
@@ -2245,6 +2418,7 @@ export class KitchenWorkshopScene {
       gardenTarget: this.gardenTarget,
       compostTarget: this.compostTarget,
       solarTarget: this.solarTarget,
+      bioLabTarget: this.bioLabTarget,
       rackBuildSession: clonedRackSession,
       rackSubActionLabel: this.rackSubActionLabel,
       verticalRackBuildSession: clonedVerticalSession,
@@ -2278,7 +2452,9 @@ export class KitchenWorkshopScene {
           ? this.garden.colliders
           : this.activeZone === 'compost'
             ? this.compost.colliders
-            : this.solar.colliders;
+            : this.activeZone === 'biolab'
+              ? this.biolab.colliders
+              : this.solar.colliders;
 
     this.forwardVec.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     this.rightVec.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
@@ -2313,29 +2489,25 @@ export class KitchenWorkshopScene {
     const pz = this.camera.position.z;
     const canWalkThrough = !this.isBusy && isMoving && performance.now() >= this.doorCooldownUntilMs;
 
-    const isAtThreshold = (doorPos: THREE.Vector3): { dist: number; entered: boolean } => {
+    const isAtDoor = (doorPos: THREE.Vector3): { dist: number; entered: boolean } => {
       const dist = Math.hypot(px - doorPos.x, pz - doorPos.z);
-      const entered =
-        dist <= 1.12 || (pz >= 3.68 && Math.abs(px - doorPos.x) <= 0.78);
-      return { dist, entered };
-    };
-
-    const isAtEastSolarThreshold = (doorPos: THREE.Vector3): { dist: number; entered: boolean } => {
-      const dist = Math.hypot(px - doorPos.x, pz - doorPos.z);
-      const entered =
-        dist <= 1.12 || (px >= 3.85 && Math.abs(pz - doorPos.z) <= 0.85);
-      return { dist, entered };
+      return { dist, entered: dist <= 1.25 };
     };
 
     if (this.activeZone === 'kitchen') {
-      const g = isAtThreshold(this.room.doorAnchors.garden);
-      const c = isAtThreshold(this.room.doorAnchors.compost);
+      const g = isAtDoor(this.room.doorAnchors.garden);
+      const c = isAtDoor(this.room.doorAnchors.compost);
+      const b = isAtDoor(this.room.doorAnchors.biolab);
       this.room.setDoorOpenFactors(
-        THREE.MathUtils.clamp((2.3 - g.dist) / 1.15, 0, 1),
-        THREE.MathUtils.clamp((2.3 - c.dist) / 1.15, 0, 1)
+        THREE.MathUtils.clamp((2.5 - g.dist) / 1.2, 0, 1),
+        THREE.MathUtils.clamp((2.5 - c.dist) / 1.2, 0, 1),
+        THREE.MathUtils.clamp((2.5 - b.dist) / 1.2, 0, 1)
       );
       if (canWalkThrough) {
-        if (g.entered) {
+        if (b.entered) {
+          workshopAudio.playPickup();
+          this.switchZone('biolab', true);
+        } else if (g.entered) {
           workshopAudio.playPickup();
           this.switchZone('garden', true);
         } else if (c.entered) {
@@ -2347,16 +2519,21 @@ export class KitchenWorkshopScene {
     }
 
     if (this.activeZone === 'garden') {
-      const k = isAtThreshold(this.garden.kitchenDoorAnchor);
-      const c = isAtThreshold(this.garden.compostDoorAnchor);
-      const s = isAtEastSolarThreshold(this.garden.solarDoorAnchor);
+      const k = isAtDoor(this.garden.kitchenDoorAnchor);
+      const c = isAtDoor(this.garden.compostDoorAnchor);
+      const s = isAtDoor(this.garden.solarDoorAnchor);
+      const b = isAtDoor(this.garden.bioLabDoorAnchor);
       this.garden.setDoorOpenFactors(
-        THREE.MathUtils.clamp((2.3 - k.dist) / 1.15, 0, 1),
-        THREE.MathUtils.clamp((2.3 - c.dist) / 1.15, 0, 1),
-        THREE.MathUtils.clamp((2.3 - s.dist) / 1.15, 0, 1)
+        THREE.MathUtils.clamp((2.5 - k.dist) / 1.2, 0, 1),
+        THREE.MathUtils.clamp((2.5 - c.dist) / 1.2, 0, 1),
+        THREE.MathUtils.clamp((2.5 - s.dist) / 1.2, 0, 1),
+        THREE.MathUtils.clamp((2.5 - b.dist) / 1.2, 0, 1)
       );
       if (canWalkThrough) {
-        if (s.entered) {
+        if (b.entered) {
+          workshopAudio.playPickup();
+          this.switchZone('biolab', true);
+        } else if (s.entered) {
           workshopAudio.playPickup();
           this.switchZone('solar', true);
         } else if (k.entered) {
@@ -2371,14 +2548,19 @@ export class KitchenWorkshopScene {
     }
 
     if (this.activeZone === 'solar') {
-      const k = isAtThreshold(this.solar.anchors.kitchen_door);
-      const g = isAtThreshold(this.solar.anchors.garden_door);
+      const k = isAtDoor(this.solar.anchors.kitchen_door);
+      const g = isAtDoor(this.solar.anchors.garden_door);
+      const b = isAtDoor(this.solar.anchors.biolab_door);
       this.solar.setDoorOpenFactors(
-        THREE.MathUtils.clamp((2.3 - k.dist) / 1.15, 0, 1),
-        THREE.MathUtils.clamp((2.3 - g.dist) / 1.15, 0, 1)
+        THREE.MathUtils.clamp((2.5 - k.dist) / 1.2, 0, 1),
+        THREE.MathUtils.clamp((2.5 - g.dist) / 1.2, 0, 1),
+        THREE.MathUtils.clamp((2.5 - b.dist) / 1.2, 0, 1)
       );
       if (canWalkThrough) {
-        if (k.entered) {
+        if (b.entered) {
+          workshopAudio.playPickup();
+          this.switchZone('biolab', true);
+        } else if (k.entered) {
           workshopAudio.playPickup();
           this.switchZone('kitchen', true);
         } else if (g.entered) {
@@ -2389,16 +2571,45 @@ export class KitchenWorkshopScene {
       return;
     }
 
-    const g = isAtThreshold(this.compost.anchors.garden_door);
-    const k = isAtThreshold(this.compost.anchors.kitchen_door);
-    const s = isAtEastSolarThreshold(this.compost.anchors.solar_door);
+    if (this.activeZone === 'biolab') {
+      const k = isAtDoor(this.biolab.anchors.kitchen_door);
+      const g = isAtDoor(this.biolab.anchors.garden_door);
+      const c = isAtDoor(this.biolab.anchors.compost_door);
+      this.biolab.setDoorOpenFactors(
+        THREE.MathUtils.clamp((2.5 - k.dist) / 1.2, 0, 1),
+        THREE.MathUtils.clamp((2.5 - g.dist) / 1.2, 0, 1),
+        THREE.MathUtils.clamp((2.5 - c.dist) / 1.2, 0, 1)
+      );
+      if (canWalkThrough) {
+        if (g.entered) {
+          workshopAudio.playPickup();
+          this.switchZone('garden', true);
+        } else if (k.entered) {
+          workshopAudio.playPickup();
+          this.switchZone('kitchen', true);
+        } else if (c.entered) {
+          workshopAudio.playPickup();
+          this.switchZone('compost', true);
+        }
+      }
+      return;
+    }
+
+    const g = isAtDoor(this.compost.anchors.garden_door);
+    const k = isAtDoor(this.compost.anchors.kitchen_door);
+    const s = isAtDoor(this.compost.anchors.solar_door);
+    const b = isAtDoor(this.compost.anchors.biolab_door);
     this.compost.setDoorOpenFactors(
-      THREE.MathUtils.clamp((2.3 - g.dist) / 1.15, 0, 1),
-      THREE.MathUtils.clamp((2.3 - k.dist) / 1.15, 0, 1),
-      THREE.MathUtils.clamp((2.3 - s.dist) / 1.15, 0, 1)
+      THREE.MathUtils.clamp((2.5 - g.dist) / 1.2, 0, 1),
+      THREE.MathUtils.clamp((2.5 - k.dist) / 1.2, 0, 1),
+      THREE.MathUtils.clamp((2.5 - s.dist) / 1.2, 0, 1),
+      THREE.MathUtils.clamp((2.5 - b.dist) / 1.2, 0, 1)
     );
     if (canWalkThrough) {
-      if (s.entered) {
+      if (b.entered) {
+        workshopAudio.playPickup();
+        this.switchZone('biolab', true);
+      } else if (s.entered) {
         workshopAudio.playPickup();
         this.switchZone('solar', true);
       } else if (g.entered) {
@@ -2498,13 +2709,20 @@ export class KitchenWorkshopScene {
       this.updateCompostProximity();
       this.updateManualAimAndTool(dt);
       this.compost.update(dt, this.worldTime);
+    } else if (this.activeZone === 'biolab') {
+      this.updateBioLabProximity();
+      this.biolab.update(this.worldTime);
     } else {
       this.updateSolarProximity();
       this.solar.update(dt, this.worldTime);
     }
 
     // Subtle lightning flash envelope during Rain & Storm
-    if (this.resilience.weatherMode === 'rain_storm' && this.activeZone !== 'kitchen') {
+    if (
+      this.resilience.weatherMode === 'rain_storm' &&
+      this.activeZone !== 'kitchen' &&
+      this.activeZone !== 'biolab'
+    ) {
       const cycle = this.worldTime % 7.5;
       const flash = cycle < 0.14 ? 1.85 : cycle > 0.22 && cycle < 0.34 ? 1.45 : 0.72;
       this.sunLight.intensity = flash;
@@ -2539,6 +2757,7 @@ export class KitchenWorkshopScene {
     this.garden.dispose();
     this.compost.dispose();
     this.solar.dispose();
+    this.biolab.dispose();
     this.mats.dispose();
     this.envRenderTarget.dispose();
     this.pmremGenerator.dispose();

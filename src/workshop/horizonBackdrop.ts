@@ -90,29 +90,29 @@ export function createHorizonBackdrop(): HorizonBackdropHandle {
   };
 
   // Central iconic flat-topped Table Mountain mass
-  addRidgePeak(5.8, 8.6, 5.4, 8, -0.4, 2.6, -21.5, 1.45, 0.42, mountainFarMat);
+  addRidgePeak(7.4, 11.2, 6.8, 8, -0.5, 3.2, -29.0, 1.55, 0.44, mountainFarMat);
   // Devil's Peak (east shoulder)
-  addRidgePeak(0.55, 4.4, 6.1, 7, 8.2, 2.9, -20.2, 1.15, 0.52, mountainFarMat);
+  addRidgePeak(0.65, 5.6, 7.6, 7, 11.2, 3.6, -27.2, 1.25, 0.54, mountainFarMat);
   // Lion's Head & Signal Hill (west shoulder)
-  addRidgePeak(0.42, 3.7, 5.3, 7, -9.2, 2.5, -19.6, 1.05, 0.5, mountainFarMat);
+  addRidgePeak(0.55, 4.8, 6.6, 7, -12.4, 3.1, -26.5, 1.15, 0.52, mountainFarMat);
   // Foothill ridge band
-  addRidgePeak(9.5, 12.2, 2.7, 9, 0.8, 1.25, -16.8, 1.5, 0.35, mountainMidMat);
+  addRidgePeak(12.2, 15.8, 3.2, 9, 1.0, 1.45, -22.5, 1.55, 0.36, mountainMidMat);
   // Western & Eastern Cape hills breaking side horizons
-  addRidgePeak(0.8, 5.4, 4.2, 7, -18.5, 1.9, -8.5, 0.65, 1.4, mountainFarMat);
-  addRidgePeak(0.9, 5.8, 4.5, 7, 18.8, 2.0, -7.2, 0.68, 1.5, mountainFarMat);
+  addRidgePeak(1.0, 6.8, 5.2, 7, -23.5, 2.3, -10.5, 0.72, 1.45, mountainFarMat);
+  addRidgePeak(1.1, 7.2, 5.5, 7, 24.5, 2.4, -9.2, 0.75, 1.55, mountainFarMat);
 
-  // 2. Tall Leafy Indigenous Trees (Acacia & Yellowwood clusters outside perimeter fence)
+  // 2. Tall Leafy Indigenous Trees (Acacia & Yellowwood clusters outside expanded enclosures)
   const treePositions: Array<[number, number, number, 'acacia' | 'yellowwood']> = [
-    [-7.8, -7.2, 1.15, 'acacia'],
-    [-3.8, -8.6, 1.28, 'yellowwood'],
-    [1.8, -9.1, 1.32, 'acacia'],
-    [6.8, -7.8, 1.2, 'yellowwood'],
-    [-9.2, -2.5, 1.18, 'yellowwood'],
-    [-8.6, 2.8, 1.05, 'acacia'],
-    [8.9, -3.2, 1.15, 'acacia'],
-    [9.4, 3.4, 1.1, 'yellowwood'],
-    [-6.5, 7.6, 1.08, 'acacia'],
-    [6.6, 7.9, 1.12, 'yellowwood'],
+    [-10.4, -9.8, 1.22, 'acacia'],
+    [-4.8, -11.4, 1.35, 'yellowwood'],
+    [2.4, -12.0, 1.38, 'acacia'],
+    [9.8, -10.2, 1.28, 'yellowwood'],
+    [-12.2, -3.5, 1.24, 'yellowwood'],
+    [-11.6, 4.2, 1.12, 'acacia'],
+    [14.4, -4.8, 1.22, 'acacia'],
+    [14.6, 4.6, 1.18, 'yellowwood'],
+    [-9.2, 10.2, 1.15, 'acacia'],
+    [9.4, 10.6, 1.2, 'yellowwood'],
   ];
 
   const treeCanopies: Array<{ mesh: THREE.Object3D; baseRotZ: number; phase: number }> = [];
@@ -176,20 +176,20 @@ export function createHorizonBackdrop(): HorizonBackdropHandle {
     treeCanopies.push({ mesh: crownGroup, baseRotZ: 0, phase: idx * 0.85 });
   });
 
-  // 3. Green Shrub Clusters Right Behind North, West & East Perimeter Fences
+  // 3. Green Shrub Clusters Right Behind North, West & South Perimeter Fences
   const shrubCoords: Array<[number, number, number]> = [
-    [-4.3, -5.45, 0.65],
-    [-2.7, -5.55, 0.82],
-    [-1.1, -5.42, 0.72],
-    [0.6, -5.52, 0.78],
-    [2.3, -5.45, 0.7],
-    [3.9, -5.55, 0.85],
-    [-5.45, -3.5, 0.72],
-    [-5.52, -1.3, 0.84],
-    [-5.45, 1.2, 0.7],
-    [5.48, -3.4, 0.75],
-    [5.54, -0.9, 0.82],
-    [5.48, 3.1, 0.68],
+    [-5.8, -7.65, 0.78],
+    [-3.4, -7.75, 0.92],
+    [-1.1, -7.62, 0.84],
+    [1.2, -7.72, 0.88],
+    [3.5, -7.65, 0.8],
+    [5.8, -7.75, 0.95],
+    [-7.65, -4.8, 0.84],
+    [-7.72, -1.8, 0.94],
+    [-7.65, 1.6, 0.82],
+    [-7.68, 4.8, 0.86],
+    [7.68, -6.2, 0.84],
+    [7.68, 6.2, 0.82],
   ];
   shrubCoords.forEach(([sx, sz, s], i) => {
     const bush = new THREE.Mesh(
@@ -204,11 +204,11 @@ export function createHorizonBackdrop(): HorizonBackdropHandle {
   // 4. Soft Drifting Clouds Breaking Up the Blue Sky
   const clouds: Array<{ mesh: THREE.Group; baseX: number; speed: number; range: number }> = [];
   const cloudLayouts: Array<[number, number, number, number, number]> = [
-    [-10, 9.2, -17.5, 1.25, 0.22],
-    [-1.5, 10.4, -19.5, 1.45, 0.16],
-    [8.5, 8.8, -16.2, 1.15, 0.26],
-    [13.5, 10.1, -9.5, 1.1, 0.19],
-    [-13.5, 9.6, -8.5, 1.15, 0.21],
+    [-13.5, 11.4, -23.5, 1.4, 0.22],
+    [-2.0, 12.6, -25.5, 1.6, 0.16],
+    [11.5, 10.8, -22.2, 1.3, 0.26],
+    [17.5, 12.1, -13.5, 1.25, 0.19],
+    [-17.5, 11.6, -11.5, 1.3, 0.21],
   ];
 
   cloudLayouts.forEach(([cx, cy, cz, sc, spd], i) => {

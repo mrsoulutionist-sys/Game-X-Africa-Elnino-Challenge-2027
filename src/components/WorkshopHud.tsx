@@ -36,6 +36,7 @@ import {
 import {
   STRUCTURE_LABELS,
   gardenPodToTierState,
+  type BioAlertType,
   type CraftedRemedyItem,
   type CrisisWindowStatus,
   type GardenPodSlot,
@@ -44,7 +45,7 @@ import {
   countDoor3CompletedWorkstations,
   type Door3ProgressState,
 } from '../workshop/compostData';
-import type { WorkshopHudState } from '../workshop/KitchenWorkshopScene';
+import type { WorkshopHudState, WorkshopZone } from '../workshop/KitchenWorkshopScene';
 import {
   WEATHER_FORECASTS,
   computeTierLiveMetrics,
@@ -91,7 +92,7 @@ interface WorkshopHudProps {
   onToggleCompostDropdown: () => void;
   onSelectGrade: (tier: GradeTier) => void;
   onSelectKitchenBuildOption: (option: KitchenBuildOption) => void;
-  onSwitchZone: (zone: ActiveZone) => void;
+  onSwitchZone: (zone: WorkshopZone) => void;
   onReplayVoiceover: () => void;
   onToggleMute: () => void;
   onToggleCutaway: () => void;
@@ -105,6 +106,7 @@ interface WorkshopHudProps {
   onOpenAdminDocs: () => void;
   gardenPods: GardenPodSlot[];
   craftedRemedy: CraftedRemedyItem | null;
+  bioLabUnlockedRemedies: BioAlertType[];
   bioLabOpen: boolean;
   onOpenBioLab: () => void;
   crisisStatus: CrisisWindowStatus;
@@ -171,6 +173,7 @@ export const WorkshopHud: React.FC<WorkshopHudProps> = ({
   onOpenAdminDocs,
   gardenPods,
   craftedRemedy,
+  bioLabUnlockedRemedies,
   bioLabOpen,
   onOpenBioLab,
   crisisStatus,
@@ -186,6 +189,7 @@ export const WorkshopHud: React.FC<WorkshopHudProps> = ({
   const isGarden = hudState.activeZone === 'garden';
   const isCompost = hudState.activeZone === 'compost';
   const isSolar = hudState.activeZone === 'solar';
+  const isBioLab = hudState.activeZone === 'biolab';
   const isComplete = hudState.stepId === 'COMPLETE';
   const vBuiltCount = verticalRacks.filter((v) => v.built).length;
   const occupiedPodsCount = gardenPods.filter((p) => p.structureType !== null).length;
@@ -298,6 +302,15 @@ export const WorkshopHud: React.FC<WorkshopHudProps> = ({
                 </span>
                 <span className="text-[11px] sm:text-sm font-semibold text-white tabular-nums shrink-0">
                   {door3DoneCount}/3 Done
+                </span>
+              </div>
+            ) : isBioLab ? (
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-[11px] sm:text-xs font-mono font-semibold text-teal-300 shrink-0">
+                  DOOR 5 · BIO LAB
+                </span>
+                <span className="text-[11px] sm:text-sm font-semibold text-white tabular-nums truncate">
+                  {bioLabUnlockedRemedies.length}/4 Unlocked
                 </span>
               </div>
             ) : (
@@ -514,15 +527,17 @@ export const WorkshopHud: React.FC<WorkshopHudProps> = ({
 
               <button
                 type="button"
-                onClick={onOpenBioLab}
+                onClick={() => onSwitchZone('biolab')}
                 className={`inline-flex items-center gap-1 px-1.5 py-1 sm:px-2 sm:py-1 rounded-lg text-[10px] sm:text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  bioLabOpen
-                    ? 'bg-emerald-500 text-slate-950 font-bold'
-                    : activePodAlert && !craftedRemedy
-                      ? 'animate-solar-warning bg-amber-500 text-slate-950 font-bold'
-                      : craftedRemedy
-                        ? 'animate-crafted-glow bg-emerald-700 text-white font-bold'
-                        : 'text-emerald-300 hover:text-white hover:bg-slate-800/80'
+                  isBioLab
+                    ? 'bg-emerald-600 text-white font-bold'
+                    : bioLabOpen
+                      ? 'bg-emerald-500 text-slate-950 font-bold'
+                      : activePodAlert && !craftedRemedy
+                        ? 'animate-solar-warning bg-amber-500 text-slate-950 font-bold'
+                        : craftedRemedy
+                          ? 'animate-crafted-glow bg-emerald-700 text-white font-bold'
+                          : 'text-emerald-300 hover:text-white hover:bg-slate-800/80'
                 }`}
               >
                 <FlaskConical className="w-3 h-3 shrink-0" />
@@ -538,10 +553,12 @@ export const WorkshopHud: React.FC<WorkshopHudProps> = ({
                 <Footprints className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                 <span className="text-slate-300">
                   {isKitchen
-                    ? 'South Doors → Garden (2) · Compost (3)'
+                    ? 'South Doors → Garden (2) · Compost (3) · Bio Lab (5)'
                     : isGarden
-                      ? 'Doors → Kitchen (1) · Compost (3) · East Solar (4)'
-                      : 'Doors → Garden (2) · Kitchen (1) · East Solar (4)'}
+                      ? 'Doors → Kitchen (1) · Compost (3) · Solar (4) · Bio Lab (5)'
+                      : isBioLab
+                        ? 'Doors → Kitchen (1) · Garden (2) · Compost (3)'
+                        : 'Doors → Garden (2) · Kitchen (1) · Solar (4) · Bio Lab (5)'}
                 </span>
                 {isKitchen && isComplete && readyPipeCount > 0 && (
                   <span className="ml-0.5 px-1.5 py-0.5 rounded bg-emerald-500/25 text-emerald-200 font-mono text-[10px]">
@@ -719,6 +736,27 @@ export const WorkshopHud: React.FC<WorkshopHudProps> = ({
                 </button>
               </>
             )}
+
+            {isBioLab && (
+              <>
+                <button
+                  type="button"
+                  onClick={onOpenBioLab}
+                  className="flex items-center gap-1 rounded-xl bg-teal-600 hover:bg-teal-500 text-white border border-teal-400/80 px-2.5 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-xs font-bold shadow-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <FlaskConical className="w-3.5 h-3.5 shrink-0" />
+                  <span>Open Mixing Bench</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenRackManager('pods')}
+                  className="flex items-center gap-1 rounded-xl bg-slate-950/90 hover:bg-slate-900 text-emerald-300 border border-emerald-500/45 px-2.5 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-xs font-semibold shadow-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Layers className="w-3.5 h-3.5 shrink-0" />
+                  <span>Pods &amp; PVC ({bioLabUnlockedRemedies.length}/4 Ready)</span>
+                </button>
+              </>
+            )}
           </div>
 
           {/* Mobile Grade Selector & Compact Timer Pill */}
@@ -765,13 +803,13 @@ export const WorkshopHud: React.FC<WorkshopHudProps> = ({
         </div>
 
         {/* Row 2b: Fixed Non-Overlapping Prof. E HUD Instruction Strip & 15:00–19:00 Crisis Status */}
-        <div className="pointer-events-auto w-full rounded-xl bg-slate-950/92 border border-emerald-500/40 px-2.5 py-1.5 sm:px-3 sm:py-2 shadow-xl flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+        <div className="pointer-events-auto w-full rounded-xl bg-slate-950/92 border border-emerald-500/40 px-2.5 py-1.5 sm:px-3 sm:py-2 shadow-xl flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-2.5 min-w-0 w-full sm:w-auto sm:flex-1">
             <div className="shrink-0 w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-slate-900 border border-emerald-500/45 overflow-hidden flex items-end justify-center">
               <EinsteinSvgPortrait speaking={profESpeaking} />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2 text-[10px] font-mono uppercase tracking-wider text-emerald-400 font-bold">
+              <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono uppercase tracking-wider text-emerald-400 font-bold">
                 <span>Prof. E · Walkthrough Guide</span>
                 {activePodAlert && (
                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300">
@@ -788,7 +826,7 @@ export const WorkshopHud: React.FC<WorkshopHudProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+          <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-auto sm:ml-auto">
             {activePodAlert ? (
               <button
                 type="button"
@@ -805,7 +843,11 @@ export const WorkshopHud: React.FC<WorkshopHudProps> = ({
                 className="animate-crafted-glow inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-bold cursor-pointer whitespace-nowrap"
               >
                 <Sparkles className="w-3 h-3" />
-                <span>Apply to Pod {craftedRemedy.targetPodIndex + 1}</span>
+                <span>
+                  {craftedRemedy.targetPodIndex !== null
+                    ? `Apply to Pod ${craftedRemedy.targetPodIndex + 1}`
+                    : 'Apply to Pods & Racks'}
+                </span>
               </button>
             ) : (
               <>

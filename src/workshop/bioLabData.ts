@@ -69,16 +69,28 @@ export interface CraftedRemedyItem {
   remedyName: string;
   remedyEffectLabel: string;
   ingredients: BioIngredientId[];
-  targetPodIndex: 0 | 1 | 2;
-  targetStructureType: PodStructureType;
-  targetStructureLabel: 'Vertical Upright' | 'Horizontal Aeroponic';
+  targetPodIndex: 0 | 1 | 2 | null;
+  targetStructureType: PodStructureType | 'all';
+  targetStructureLabel: 'Vertical Upright' | 'Horizontal Aeroponic' | 'Any Pod or PVC Rack';
   targetCropName: string;
   craftedAtMs: number;
+}
+
+export interface AppliedModuleProtection {
+  appliedRemedies: BioAlertType[];
+  yieldBoostServings: number;
+  moistureLocked: boolean;
+  leafShielded: boolean;
+  pestShieldedUntilMs: number | null;
+  lastAppliedAtMs: number | null;
 }
 
 export interface BioLabLocalState {
   pods: GardenPodSlot[];
   craftedRemedy: CraftedRemedyItem | null;
+  unlockedRemedies: BioAlertType[];
+  pvcTierProtections: Record<number, AppliedModuleProtection>;
+  verticalRackProtections: Record<number, AppliedModuleProtection>;
   lastAutoAlertAtMs: number | null;
   safetyChecklistDone: boolean;
 }
@@ -381,26 +393,29 @@ export function pickNextAlertForPods(
 export function craftBioLabRemedy(
   alertType: BioAlertType,
   selectedIngredients: BioIngredientId[],
-  targetPod: GardenPodSlot,
+  targetPod: GardenPodSlot | null,
   nowMs = Date.now()
 ): CraftedRemedyItem | null {
-  if (!targetPod.structureType) return null;
   const recipe = BIO_RECIPES[alertType];
   const selectedSet = new Set(selectedIngredients);
   const hasAll = recipe.ingredients.every((req) => selectedSet.has(req));
   if (!hasAll) return null;
 
-  const crop = getCropById(targetPod.cropId);
+  const hasPodTarget = Boolean(targetPod && targetPod.structureType);
+  const crop = hasPodTarget && targetPod ? getCropById(targetPod.cropId) : null;
   return {
-    id: `remedy_${alertType}_${targetPod.podIndex}_${nowMs}`,
+    id: `remedy_${alertType}_${hasPodTarget && targetPod ? targetPod.podIndex : 'all'}_${nowMs}`,
     alertType,
     remedyName: recipe.remedyName,
     remedyEffectLabel: recipe.remedyEffectLabel,
     ingredients: [...recipe.ingredients],
-    targetPodIndex: targetPod.podIndex,
-    targetStructureType: targetPod.structureType,
-    targetStructureLabel: STRUCTURE_LABELS[targetPod.structureType],
-    targetCropName: crop ? crop.name : 'Pod Crop',
+    targetPodIndex: hasPodTarget && targetPod ? targetPod.podIndex : null,
+    targetStructureType: hasPodTarget && targetPod?.structureType ? targetPod.structureType : 'all',
+    targetStructureLabel:
+      hasPodTarget && targetPod?.structureType
+        ? STRUCTURE_LABELS[targetPod.structureType]
+        : 'Any Pod or PVC Rack',
+    targetCropName: crop ? crop.name : 'All Pods & PVC Racks',
     craftedAtMs: nowMs,
   };
 }
@@ -410,45 +425,116 @@ export function applyRemedyToPod(
   remedy: CraftedRemedyItem,
   nowMs = Date.now()
 ): { updatedPods: GardenPodSlot[]; applied: boolean; resolutionMessage: string } {
-  const target = pods.find((p) => p.podIndex === remedy.targetPodIndex);
+  const fallbackPod =
+    pods.find((p) => p.podIndex === remedy.targetPodIndex && p.structureType !== null) ??
+    pods.find((p) => p.structureType !== null);
+  if (!fallbackPod) {
+    return {
+      updatedPods: pods,
+      applied: false,
+      resolutionMessage: 'No installed Garden Pod found yet.',
+    };
+  }
+  return applyUnlockedRemedyToPodSlot(pods, fallbackPod.podIndex, remedy.alertType, nowMs);
+}
+
+export function applyUnlockedRemedyToPodSlot(
+  pods: GardenPodSlot[],
+  podIndex: 0 | 1 | 2,
+  alertType: BioAlertType,
+  nowMs = Date.now()
+): { updatedPods: GardenPodSlot[]; applied: boolean; resolutionMessage: string } {
+  const target = pods.find((p) => p.podIndex === podIndex);
   if (!target || !target.structureType) {
     return {
       updatedPods: pods,
       applied: false,
-      resolutionMessage: `Pod ${remedy.targetPodIndex + 1} has no installed structure yet.`,
+      resolutionMessage: `Pod ${podIndex + 1} has no installed structure yet.`,
     };
   }
 
+  const recipe = BIO_RECIPES[alertType];
   const structLabel = STRUCTURE_LABELS[target.structureType];
   const updatedPods = pods.map((p) => {
-    if (p.podIndex !== remedy.targetPodIndex) return p;
+    if (p.podIndex !== podIndex) return p;
     return {
       ...p,
       healthPct: 100,
       yieldBoostServings:
-        remedy.alertType === 'low_potassium'
+        alertType === 'low_potassium'
           ? Math.min(6, p.yieldBoostServings + 2)
           : p.yieldBoostServings,
-      moistureLocked: remedy.alertType === 'el_nino_heat' ? true : p.moistureLocked,
-      leafShielded: remedy.alertType === 'fungal_spot' ? true : p.leafShielded,
+      moistureLocked: alertType === 'el_nino_heat' ? true : p.moistureLocked,
+      leafShielded: alertType === 'fungal_spot' ? true : p.leafShielded,
       pestShieldedUntilMs:
-        remedy.alertType === 'pest_chewing' ? nowMs + 12 * 3600000 : p.pestShieldedUntilMs,
-      wateredAtMs: remedy.alertType === 'el_nino_heat' ? nowMs : p.wateredAtMs ?? nowMs,
-      activeAlert: null,
+        alertType === 'pest_chewing' ? nowMs + 12 * 3600000 : p.pestShieldedUntilMs,
+      wateredAtMs: alertType === 'el_nino_heat' ? nowMs : p.wateredAtMs ?? nowMs,
+      activeAlert:
+        p.activeAlert && (p.activeAlert.alertType === alertType || p.activeAlert.alertType in BIO_RECIPES)
+          ? p.activeAlert.alertType === alertType
+            ? null
+            : p.activeAlert
+          : null,
     };
   });
 
   const boostSuffix =
-    remedy.alertType === 'low_potassium'
+    alertType === 'low_potassium'
       ? ' Harvest yield boosted (+2 servings)!'
-      : remedy.alertType === 'el_nino_heat'
+      : alertType === 'el_nino_heat'
         ? ' Evaporation stress stopped and root moisture locked!'
-        : ' Crop health restored to 100%!';
+        : alertType === 'pest_chewing'
+          ? ' DIY bug sprayer coating active for 12h!'
+          : ' Crop health restored to 100%!';
 
   return {
     updatedPods,
     applied: true,
-    resolutionMessage: `${remedy.remedyName} applied to Pod ${remedy.targetPodIndex + 1} (${structLabel})!${boostSuffix}`,
+    resolutionMessage: `${recipe.remedyName} applied to Pod ${podIndex + 1} (${structLabel})!${boostSuffix}`,
+  };
+}
+
+export function createEmptyModuleProtection(): AppliedModuleProtection {
+  return {
+    appliedRemedies: [],
+    yieldBoostServings: 0,
+    moistureLocked: false,
+    leafShielded: false,
+    pestShieldedUntilMs: null,
+    lastAppliedAtMs: null,
+  };
+}
+
+export function applyRemedyToModuleProtection(
+  protections: Record<number, AppliedModuleProtection>,
+  moduleIndex: number,
+  alertType: BioAlertType,
+  moduleLabel: string,
+  nowMs = Date.now()
+): { updated: Record<number, AppliedModuleProtection>; resolutionMessage: string } {
+  const existing = protections[moduleIndex] ?? createEmptyModuleProtection();
+  const nextApplied = existing.appliedRemedies.includes(alertType)
+    ? existing.appliedRemedies
+    : [...existing.appliedRemedies, alertType];
+  const recipe = BIO_RECIPES[alertType];
+  const nextEntry: AppliedModuleProtection = {
+    appliedRemedies: nextApplied,
+    yieldBoostServings:
+      alertType === 'low_potassium'
+        ? Math.min(6, existing.yieldBoostServings + 2)
+        : existing.yieldBoostServings,
+    moistureLocked: alertType === 'el_nino_heat' ? true : existing.moistureLocked,
+    leafShielded: alertType === 'fungal_spot' ? true : existing.leafShielded,
+    pestShieldedUntilMs:
+      alertType === 'pest_chewing' ? nowMs + 12 * 3600000 : existing.pestShieldedUntilMs,
+    lastAppliedAtMs: nowMs,
+  };
+  return {
+    updated: {
+      ...protections,
+      [moduleIndex]: nextEntry,
+    },
+    resolutionMessage: `${recipe.remedyName} applied directly to ${moduleLabel}!`,
   };
 }
 
@@ -498,13 +584,49 @@ function sanitizePod(raw: unknown, podIndex: 0 | 1 | 2): GardenPodSlot {
   };
 }
 
-export function loadBioLabLocalState(farmerKey: string): BioLabLocalState {
-  const fallback: BioLabLocalState = {
+function sanitizeModuleProtections(
+  raw: unknown
+): Record<number, AppliedModuleProtection> {
+  if (!raw || typeof raw !== 'object') return {};
+  const result: Record<number, AppliedModuleProtection> = {};
+  Object.entries(raw as Record<string, unknown>).forEach(([k, val]) => {
+    const idx = Number(k);
+    if (!Number.isInteger(idx) || idx < 0 || !val || typeof val !== 'object') return;
+    const src = val as Partial<AppliedModuleProtection>;
+    const appliedRemedies = Array.isArray(src.appliedRemedies)
+      ? src.appliedRemedies.filter((r): r is BioAlertType => typeof r === 'string' && r in BIO_RECIPES)
+      : [];
+    result[idx] = {
+      appliedRemedies,
+      yieldBoostServings:
+        typeof src.yieldBoostServings === 'number' && src.yieldBoostServings >= 0
+          ? Math.min(6, Math.round(src.yieldBoostServings))
+          : 0,
+      moistureLocked: Boolean(src.moistureLocked),
+      leafShielded: Boolean(src.leafShielded),
+      pestShieldedUntilMs:
+        typeof src.pestShieldedUntilMs === 'number' ? src.pestShieldedUntilMs : null,
+      lastAppliedAtMs:
+        typeof src.lastAppliedAtMs === 'number' ? src.lastAppliedAtMs : null,
+    };
+  });
+  return result;
+}
+
+export function createDefaultBioLabLocalState(): BioLabLocalState {
+  return {
     pods: createDefaultGardenPods(),
     craftedRemedy: null,
+    unlockedRemedies: [],
+    pvcTierProtections: {},
+    verticalRackProtections: {},
     lastAutoAlertAtMs: null,
     safetyChecklistDone: false,
   };
+}
+
+export function loadBioLabLocalState(farmerKey: string): BioLabLocalState {
+  const fallback = createDefaultBioLabLocalState();
   try {
     const raw = window.localStorage.getItem(`${BIO_LAB_STORAGE_PREFIX}${farmerKey}`);
     if (!raw) return fallback;
@@ -518,9 +640,20 @@ export function loadBioLabLocalState(farmerKey: string): BioLabLocalState {
       parsed.craftedRemedy.alertType in BIO_RECIPES
         ? (parsed.craftedRemedy as CraftedRemedyItem)
         : null;
+    const unlockedSet = new Set<BioAlertType>(
+      Array.isArray(parsed.unlockedRemedies)
+        ? parsed.unlockedRemedies.filter((r): r is BioAlertType => typeof r === 'string' && r in BIO_RECIPES)
+        : []
+    );
+    if (craftedRemedy) {
+      unlockedSet.add(craftedRemedy.alertType);
+    }
     return {
       pods,
       craftedRemedy,
+      unlockedRemedies: Array.from(unlockedSet),
+      pvcTierProtections: sanitizeModuleProtections(parsed.pvcTierProtections),
+      verticalRackProtections: sanitizeModuleProtections(parsed.verticalRackProtections),
       lastAutoAlertAtMs:
         typeof parsed.lastAutoAlertAtMs === 'number' ? parsed.lastAutoAlertAtMs : null,
       safetyChecklistDone: Boolean(parsed.safetyChecklistDone),

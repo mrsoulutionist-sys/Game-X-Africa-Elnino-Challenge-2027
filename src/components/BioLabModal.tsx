@@ -28,6 +28,7 @@ interface BioLabModalProps {
   open: boolean;
   pods: GardenPodSlot[];
   craftedRemedy: CraftedRemedyItem | null;
+  unlockedRemedies: BioAlertType[];
   crisisStatus: CrisisWindowStatus;
   hudGuidanceText: string;
   profESpeaking: boolean;
@@ -37,10 +38,10 @@ interface BioLabModalProps {
   onCraftRemedy: (
     alertType: BioAlertType,
     ingredients: BioIngredientId[],
-    targetPodIndex: 0 | 1 | 2
+    targetPodIndex: 0 | 1 | 2 | null
   ) => void;
   onDiscardRemedy: () => void;
-  onGoToGardenPod: (podIndex: 0 | 1 | 2) => void;
+  onGoToGardenPod: (podIndex: 0 | 1 | 2 | null) => void;
 }
 
 const SHELVES: Array<{
@@ -56,6 +57,7 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
   open,
   pods,
   craftedRemedy,
+  unlockedRemedies,
   crisisStatus,
   hudGuidanceText,
   profESpeaking,
@@ -75,24 +77,26 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
     [occupiedPods]
   );
 
-  const [selectedPodIndex, setSelectedPodIndex] = useState<0 | 1 | 2>(0);
+  const [selectedPodIndex, setSelectedPodIndex] = useState<0 | 1 | 2 | null>(null);
   const [selectedRecipeType, setSelectedRecipeType] = useState<BioAlertType>('pest_chewing');
   const [trayIngredients, setTrayIngredients] = useState<BioIngredientId[]>([]);
 
   useEffect(() => {
     if (!open) return;
-    const primaryAlertPod = alertedPods[0] ?? occupiedPods[0] ?? pods[0];
+    const primaryAlertPod = alertedPods[0] ?? occupiedPods[0] ?? null;
     if (primaryAlertPod) {
       setSelectedPodIndex(primaryAlertPod.podIndex);
       if (primaryAlertPod.activeAlert) {
         setSelectedRecipeType(primaryAlertPod.activeAlert.alertType);
       }
+    } else {
+      setSelectedPodIndex(null);
     }
     setTrayIngredients([]);
   }, [open, alertedPods.length, occupiedPods.length]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || selectedPodIndex === null) return;
     const currentPod = pods.find((p) => p.podIndex === selectedPodIndex);
     if (currentPod?.activeAlert) {
       setSelectedRecipeType(currentPod.activeAlert.alertType);
@@ -101,7 +105,10 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
 
   if (!open) return null;
 
-  const targetPod = pods.find((p) => p.podIndex === selectedPodIndex) ?? pods[0];
+  const targetPod =
+    selectedPodIndex !== null
+      ? pods.find((p) => p.podIndex === selectedPodIndex && p.structureType !== null) ?? null
+      : null;
   const activeAlertOnTarget = targetPod?.activeAlert ?? null;
   const activeAlertAnywhere = alertedPods[0] ?? null;
 
@@ -117,16 +124,11 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
   const requiredSet = new Set(activeRecipe.ingredients);
   const hasAllRequired = activeRecipe.ingredients.every((id) => traySet.has(id));
   const hasExtraIngredients = trayIngredients.some((id) => !requiredSet.has(id));
-  const canCraft = Boolean(
-    targetPod &&
-      targetPod.structureType &&
-      hasAllRequired &&
-      !hasExtraIngredients
-  );
+  const canCraft = Boolean(hasAllRequired && !hasExtraIngredients);
 
   const targetCrop = getCropById(targetPod?.cropId ?? null);
   const targetStructLabel =
-    targetPod?.structureType ? STRUCTURE_LABELS[targetPod.structureType] : 'Unassigned Pod';
+    targetPod?.structureType ? STRUCTURE_LABELS[targetPod.structureType] : 'All Pods & PVC Racks';
 
   const handleToggleIngredient = (id: BioIngredientId) => {
     const ingDef = getIngredientById(id);
@@ -308,68 +310,88 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
 
           {/* Right 5 Cols: Target Pod + Mixing Bench + Crafted Glowing Slot */}
           <div className="lg:col-span-5 space-y-3">
-            {/* Target Pod Selector */}
+            {/* Target Pod / Rack Selector */}
             <div className="rounded-xl bg-slate-900/85 border border-slate-800 p-3 space-y-2">
-              <div className="text-[11px] font-mono uppercase tracking-wider text-sky-300 font-bold">
-                1 · Target Garden Pod (1–3)
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] font-mono uppercase tracking-wider text-sky-300 font-bold">
+                  1 · Target Pod / PVC / Tower Rack
+                </div>
+                {unlockedRemedies.length > 0 && (
+                  <span className="text-[10px] font-mono text-emerald-300">
+                    {unlockedRemedies.length}/4 Unlocked
+                  </span>
+                )}
               </div>
-              {occupiedPods.length === 0 ? (
-                <div className="rounded-lg bg-slate-950 border border-slate-800 p-2.5 text-xs text-slate-400">
-                  Complete a Vertical Upright or Horizontal Aeroponic build in Door 1 Kitchen first to populate a Garden Pod.
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 gap-1.5">
-                  {pods.map((pod) => {
-                    if (!pod.structureType) {
-                      return (
-                        <div
-                          key={pod.podIndex}
-                          className="rounded-lg bg-slate-950/50 border border-slate-800/70 px-2.5 py-1.5 text-[11px] text-slate-500 flex items-center justify-between"
-                        >
-                          <span>Pod {pod.podIndex + 1} · Open Slot</span>
-                          <span>Empty</span>
-                        </div>
-                      );
-                    }
-                    const crop = getCropById(pod.cropId);
-                    const selected = selectedPodIndex === pod.podIndex;
+
+              <div className="grid grid-cols-1 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedPodIndex(null)}
+                  className={`rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                    selectedPodIndex === null
+                      ? 'bg-emerald-950/60 border-emerald-400 text-white'
+                      : 'bg-slate-950 border-slate-800 hover:border-slate-600 text-slate-200'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold">All Garden Pods &amp; PVC / Tower Racks</div>
+                    <div className="text-[11px] text-slate-400">
+                      Crafting unlocks this item directly for Pods, Pipe Racks &amp; Vertical Towers
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-mono text-emerald-300 shrink-0">Universal</span>
+                </button>
+
+                {pods.map((pod) => {
+                  if (!pod.structureType) {
                     return (
-                      <button
+                      <div
                         key={pod.podIndex}
-                        type="button"
-                        onClick={() => setSelectedPodIndex(pod.podIndex)}
-                        className={`rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
-                          selected
-                            ? 'bg-sky-950/60 border-sky-400 text-white'
-                            : 'bg-slate-950 border-slate-800 hover:border-slate-600 text-slate-200'
-                        }`}
+                        className="rounded-lg bg-slate-950/50 border border-slate-800/70 px-2.5 py-1.5 text-[11px] text-slate-500 flex items-center justify-between"
                       >
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold flex items-center gap-1.5">
-                            <span>Pod {pod.podIndex + 1}</span>
-                            <span className="text-emerald-300 font-mono text-[10px]">
-                              {STRUCTURE_LABELS[pod.structureType]}
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-slate-400 truncate">
-                            {crop ? crop.name : 'Structure ready (unplanted)'} · Health {pod.healthPct}%
-                          </div>
-                        </div>
-                        {pod.activeAlert ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[10px] font-bold shrink-0">
-                            <AlertTriangle className="w-3 h-3" />
-                            <span>{pod.activeAlert.title}</span>
-                          </span>
-                        ) : (
-                          <span className="text-[10px] font-mono text-emerald-400 shrink-0">
-                            Healthy
-                          </span>
-                        )}
-                      </button>
+                        <span>Pod {pod.podIndex + 1} · Open Slot</span>
+                        <span>Empty</span>
+                      </div>
                     );
-                  })}
-                </div>
-              )}
+                  }
+                  const crop = getCropById(pod.cropId);
+                  const selected = selectedPodIndex === pod.podIndex;
+                  return (
+                    <button
+                      key={pod.podIndex}
+                      type="button"
+                      onClick={() => setSelectedPodIndex(pod.podIndex)}
+                      className={`rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                        selected
+                          ? 'bg-sky-950/60 border-sky-400 text-white'
+                          : 'bg-slate-950 border-slate-800 hover:border-slate-600 text-slate-200'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold flex items-center gap-1.5">
+                          <span>Pod {pod.podIndex + 1}</span>
+                          <span className="text-emerald-300 font-mono text-[10px]">
+                            {STRUCTURE_LABELS[pod.structureType]}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-400 truncate">
+                          {crop ? crop.name : 'Structure ready (unplanted)'} · Health {pod.healthPct}%
+                        </div>
+                      </div>
+                      {pod.activeAlert ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[10px] font-bold shrink-0">
+                          <AlertTriangle className="w-3 h-3" />
+                          <span>{pod.activeAlert.title}</span>
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-mono text-emerald-400 shrink-0">
+                          Healthy
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Recipe Selector + Mixing Bench */}
@@ -396,6 +418,7 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
                   const r = BIO_RECIPES[type];
                   const isActive = activeRecipe.alertType === type;
                   const isAlertMatch = activeAlertOnTarget?.alertType === type;
+                  const isUnlocked = unlockedRemedies.includes(type);
                   return (
                     <button
                       key={type}
@@ -407,9 +430,18 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
                           : 'bg-slate-950 border-slate-800 hover:border-slate-600 text-slate-300'
                       }`}
                     >
-                      <div className="truncate">{r.remedyName}</div>
+                      <div className="truncate flex items-center justify-between gap-1">
+                        <span className="truncate">{r.remedyName}</span>
+                        {isUnlocked && (
+                          <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                        )}
+                      </div>
                       <div className="text-[10px] text-slate-400 truncate">
-                        {isAlertMatch ? '★ Matches Active Alert' : r.alertTitle}
+                        {isAlertMatch
+                          ? '★ Matches Active Alert'
+                          : isUnlocked
+                            ? 'Unlocked for Pods & Racks'
+                            : r.alertTitle}
                       </div>
                     </button>
                   );
@@ -455,7 +487,11 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
                 type="button"
                 disabled={!canCraft}
                 onClick={() =>
-                  onCraftRemedy(activeRecipe.alertType, trayIngredients, selectedPodIndex)
+                  onCraftRemedy(
+                    activeRecipe.alertType,
+                    trayIngredients,
+                    targetPod?.structureType ? targetPod.podIndex : null
+                  )
                 }
                 className={`w-full py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors ${
                   canCraft
@@ -466,17 +502,16 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
                 <Beaker className="w-4 h-4" />
                 <span>
                   {targetPod?.structureType
-                    ? `Craft ${activeRecipe.remedyName} for Pod ${selectedPodIndex + 1}`
-                    : 'Build a Kitchen Pod First'}
+                    ? `Craft & Unlock ${activeRecipe.remedyName} (Pod ${targetPod.podIndex + 1})`
+                    : `Craft & Unlock ${activeRecipe.remedyName}`}
                 </span>
               </button>
 
-              {targetPod?.structureType && (
-                <div className="text-[10px] font-mono text-slate-400 text-center">
-                  Target: {targetCrop ? targetCrop.name : 'Pod Crop'} · Pod {selectedPodIndex + 1} (
-                  {targetStructLabel})
-                </div>
-              )}
+              <div className="text-[10px] font-mono text-slate-400 text-center">
+                {targetPod?.structureType
+                  ? `Target: ${targetCrop ? targetCrop.name : 'Pod Crop'} · Pod ${targetPod.podIndex + 1} (${targetStructLabel})`
+                  : 'Unlocks directly for any Garden Pod, Horizontal PVC Pipe, or Vertical Tower'}
+              </div>
             </div>
 
             {/* Active Crafted Item Slot with Persistent Glow & Target Tag */}
@@ -532,11 +567,12 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
                   {/* Explicit Target Tag */}
                   <div className="rounded-lg bg-slate-950/90 border border-amber-400/50 px-2.5 py-2 text-xs text-amber-100">
                     <span className="font-mono text-[10px] uppercase tracking-wider text-amber-300 font-bold block">
-                      Apply To Target:
+                      Unlocked &amp; Ready For:
                     </span>
                     <span className="font-semibold">
-                      {craftedRemedy.targetCropName} · Pod {craftedRemedy.targetPodIndex + 1} (
-                      {craftedRemedy.targetStructureLabel})
+                      {craftedRemedy.targetPodIndex !== null
+                        ? `${craftedRemedy.targetCropName} · Pod ${craftedRemedy.targetPodIndex + 1} (${craftedRemedy.targetStructureLabel}) + All PVC & Tower Racks`
+                        : 'All Garden Pods, Original PVC Pipes & Vertical Towers'}
                     </span>
                   </div>
 
@@ -545,13 +581,41 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
                     onClick={() => onGoToGardenPod(craftedRemedy.targetPodIndex)}
                     className="w-full py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <span>Take to Garden Pod {craftedRemedy.targetPodIndex + 1}</span>
+                    <span>
+                      {craftedRemedy.targetPodIndex !== null
+                        ? `Go to Garden Pod ${craftedRemedy.targetPodIndex + 1} (Apply to Pods & Racks)`
+                        : 'Go to 2 Garden (Apply to Pods & Racks)'}
+                    </span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 </>
+              ) : unlockedRemedies.length > 0 ? (
+                <div className="space-y-2">
+                  <p className="text-xs text-emerald-200">
+                    Unlocked items ready in Door 2 Garden for Pods, PVC Pipes &amp; Vertical Racks:
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {unlockedRemedies.map((rt) => (
+                      <span
+                        key={rt}
+                        className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-[10px] font-mono text-emerald-200"
+                      >
+                        ✓ {BIO_RECIPES[rt].remedyName}
+                      </span>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onGoToGardenPod(null)}
+                    className="w-full py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <span>Go to 2 Garden (Apply to Pods &amp; Racks)</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
               ) : (
                 <p className="text-xs text-slate-400">
-                  No remedy crafted yet. Gather the glowing ingredients above and click Craft to load this slot.
+                  No remedy crafted yet. Select ingredients above and click Craft to unlock it for Pods &amp; PVC racks.
                 </p>
               )}
             </div>

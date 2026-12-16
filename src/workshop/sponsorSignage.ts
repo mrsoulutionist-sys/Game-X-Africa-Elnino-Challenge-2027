@@ -479,8 +479,8 @@ export function buildWorkshopWallSignage(
     heightPx: 384,
     maxAnisotropy: rendererMaxAnisotropy,
   });
-  const westBrandBoard = createFramedWallBoard(2.4, 0.9, westHeroTex, mats);
-  westBrandBoard.position.set(-4.48, 2.52, -0.55);
+  const westBrandBoard = createFramedWallBoard(2.8, 1.0, westHeroTex, mats);
+  westBrandBoard.position.set(-6.58, 2.55, -0.7);
   westBrandBoard.rotation.y = Math.PI * 0.5;
   group.add(westBrandBoard);
 
@@ -491,12 +491,12 @@ export function buildWorkshopWallSignage(
     heightPx: 384,
     maxAnisotropy: rendererMaxAnisotropy,
   });
-  const northBrandBoard = createFramedWallBoard(1.85, 0.68, northHeroTex, mats);
-  northBrandBoard.position.set(0.92, 1.56, -4.36);
+  const northBrandBoard = createFramedWallBoard(2.15, 0.78, northHeroTex, mats);
+  northBrandBoard.position.set(1.35, 1.62, -6.2);
   group.add(northBrandBoard);
 
   const sponsorWallGroup = new THREE.Group();
-  sponsorWallGroup.position.set(8.9, 2.38, 0);
+  sponsorWallGroup.position.set(12.68, 2.42, 0);
   sponsorWallGroup.rotation.y = -Math.PI * 0.5;
   group.add(sponsorWallGroup);
 
@@ -553,7 +553,7 @@ export function buildGardenSignage(
   const controller = externalController ?? new DynamicSponsorController();
 
   const northArchGroup = new THREE.Group();
-  northArchGroup.position.set(0, 0, -4.84);
+  northArchGroup.position.set(0, 0, -6.88);
   group.add(northArchGroup);
 
   [-1.24, 1.24].forEach((px) => {
@@ -589,13 +589,13 @@ export function buildGardenSignage(
     heightPx: 384,
     maxAnisotropy: rendererMaxAnisotropy,
   });
-  const westBrandBoard = createFramedWallBoard(2.15, 0.8, westTex, mats);
-  westBrandBoard.position.set(-4.75, 1.24, -0.35);
+  const westBrandBoard = createFramedWallBoard(2.4, 0.88, westTex, mats);
+  westBrandBoard.position.set(-6.78, 1.28, -1.6);
   westBrandBoard.rotation.y = Math.PI * 0.5;
   group.add(westBrandBoard);
 
   const sponsorFenceGroup = new THREE.Group();
-  sponsorFenceGroup.position.set(4.75, 1.18, -0.35);
+  sponsorFenceGroup.position.set(6.78, 1.24, -3.4);
   sponsorFenceGroup.rotation.y = -Math.PI * 0.5;
   group.add(sponsorFenceGroup);
 
@@ -652,7 +652,7 @@ export function buildCompostSignage(
   const controller = externalController ?? new DynamicSponsorController();
 
   const northArchGroup = new THREE.Group();
-  northArchGroup.position.set(0, 0, -4.84);
+  northArchGroup.position.set(0, 0, -6.88);
   group.add(northArchGroup);
 
   [-1.24, 1.24].forEach((px) => {
@@ -688,13 +688,13 @@ export function buildCompostSignage(
     heightPx: 384,
     maxAnisotropy: rendererMaxAnisotropy,
   });
-  const westBrandBoard = createFramedWallBoard(2.15, 0.8, westTex, mats);
-  westBrandBoard.position.set(-4.75, 1.24, -0.35);
+  const westBrandBoard = createFramedWallBoard(2.4, 0.88, westTex, mats);
+  westBrandBoard.position.set(-6.78, 1.28, -0.5);
   westBrandBoard.rotation.y = Math.PI * 0.5;
   group.add(westBrandBoard);
 
   const sponsorFenceGroup = new THREE.Group();
-  sponsorFenceGroup.position.set(4.75, 1.18, -0.35);
+  sponsorFenceGroup.position.set(6.78, 1.24, 2.4);
   sponsorFenceGroup.rotation.y = -Math.PI * 0.5;
   group.add(sponsorFenceGroup);
 

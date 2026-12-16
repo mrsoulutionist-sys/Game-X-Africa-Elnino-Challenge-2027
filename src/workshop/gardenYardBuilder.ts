@@ -70,7 +70,13 @@ export interface GardenYardHandle {
   kitchenDoorAnchor: THREE.Vector3;
   compostDoorAnchor: THREE.Vector3;
   solarDoorAnchor: THREE.Vector3;
-  setDoorOpenFactors: (kitchenOpen: number, compostOpen: number, solarOpen?: number) => void;
+  bioLabDoorAnchor: THREE.Vector3;
+  setDoorOpenFactors: (
+    kitchenOpen: number,
+    compostOpen: number,
+    solarOpen?: number,
+    bioLabOpen?: number
+  ) => void;
   setSolarDoorWarning: (active: boolean) => void;
   setGardenState: (
     rackSize: number,
@@ -277,14 +283,14 @@ export function buildGardenYard(
     drainPortMat
   );
 
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(24, 24), grassMat);
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(34, 34), grassMat);
   ground.rotation.x = -Math.PI * 0.5;
   ground.position.y = -0.01;
   ground.receiveShadow = true;
   group.add(ground);
 
-  const patio = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.04, 9.6), patioMat);
-  patio.position.set(0, 0.01, -0.2);
+  const patio = new THREE.Mesh(new THREE.BoxGeometry(13.8, 0.04, 13.8), patioMat);
+  patio.position.set(0, 0.01, -0.1);
   patio.receiveShadow = true;
   group.add(patio);
 
@@ -296,24 +302,24 @@ export function buildGardenYard(
     m.receiveShadow = true;
     group.add(m);
   };
-  addFencePanel(9.8, 1.85, 0.14, 0, 0.925, -4.95);
-  addFencePanel(0.14, 1.85, 9.8, -4.85, 0.925, -0.1);
-  addFencePanel(0.14, 1.85, 9.8, 4.85, 0.925, -0.1);
+  addFencePanel(14.0, 1.85, 0.14, 0, 0.925, -6.95);
+  addFencePanel(0.14, 1.85, 14.0, -6.88, 0.925, -0.1);
+  addFencePanel(0.14, 1.85, 14.0, 6.88, 0.925, -0.1);
 
   // Raised planter border greenery along North fence
-  addFencePanel(7.6, 0.36, 0.75, 0, 0.18, -4.45);
-  for (let i = 0; i < 9; i++) {
+  addFencePanel(11.6, 0.36, 0.75, 0, 0.18, -6.45);
+  for (let i = 0; i < 13; i++) {
     const shrub = new THREE.Mesh(
       new THREE.DodecahedronGeometry(0.28 + (i % 3) * 0.07, 1),
       i % 2 === 0 ? mats.leafMat : mats.leafLightMat
     );
-    shrub.position.set(-3.2 + i * 0.8, 0.52, -4.45);
+    shrub.position.set(-5.2 + i * 0.86, 0.52, -6.45);
     shrub.castShadow = true;
     group.add(shrub);
   }
 
-  // 2. South Fence & Walk-Through Doors: Door 1 Kitchen (-1.45) & Door 3 Compost (+1.45)
-  addFencePanel(9.8, 3.0, 0.2, 0, 1.5, 4.45);
+  // 2. South Fence & Walk-Through Doors: Door 1 Kitchen (-4.0) & Door 3 Compost (+1.6)
+  addFencePanel(14.0, 3.0, 0.2, 0, 1.5, 6.8);
 
   const buildGardenSouthDoor = (
     xPos: number,
@@ -324,7 +330,7 @@ export function buildGardenYard(
     glassMat: THREE.Material
   ): THREE.Group => {
     const dGroup = new THREE.Group();
-    dGroup.position.set(xPos, 0, 4.38);
+    dGroup.position.set(xPos, 0, 6.72);
 
     const frameL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.34, 0.26), mats.cabinetDarkMat);
     frameL.position.set(-0.62, 1.17, 0.04);
@@ -388,7 +394,7 @@ export function buildGardenYard(
   };
 
   const kitchenDoorPivot = buildGardenSouthDoor(
-    -1.45,
+    -4.0,
     'DOOR 1 · KITCHEN',
     'WALK THROUGH →',
     '#38bdf8',
@@ -396,7 +402,7 @@ export function buildGardenYard(
     mats.pvcAcrylicWindowMat
   );
   const compostDoorPivot = buildGardenSouthDoor(
-    1.45,
+    1.6,
     'DOOR 3 · COMPOST',
     'WALK THROUGH →',
     '#fbbf24',
@@ -404,9 +410,9 @@ export function buildGardenYard(
     mats.leafMat
   );
 
-  // East Fence Walk-Through Portal -> Door 4: Solar & PVC Workshop (x = 4.78, z = 2.25)
+  // East Fence Walk-Through Portal -> Door 4: Solar & PVC Workshop (x = 6.78, z = 2.4)
   const solarDoorGroup = new THREE.Group();
-  solarDoorGroup.position.set(4.78, 0, 2.25);
+  solarDoorGroup.position.set(6.78, 0, 2.4);
   solarDoorGroup.rotation.y = -Math.PI * 0.5;
   group.add(solarDoorGroup);
 
@@ -479,11 +485,76 @@ export function buildGardenYard(
 
   let solarWarningActive = false;
 
-  // 3. Craftable JoJo Rainwater Harvesting Tank Station (x = 2.25, z = -1.75)
+  // West Fence Walk-Through Portal -> Door 5: Bio Lab (x = -6.78, z = 3.2)
+  const bioDoorGroup = new THREE.Group();
+  bioDoorGroup.position.set(-6.78, 0, 3.2);
+  bioDoorGroup.rotation.y = Math.PI * 0.5;
+  group.add(bioDoorGroup);
+
+  const bFrameL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.34, 0.26), mats.cabinetDarkMat);
+  bFrameL.position.set(-0.62, 1.17, 0.04);
+  bioDoorGroup.add(bFrameL);
+  const bFrameR = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.34, 0.26), mats.cabinetDarkMat);
+  bFrameR.position.set(0.62, 1.17, 0.04);
+  bioDoorGroup.add(bFrameR);
+  const bFrameTop = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.14, 0.26), mats.cabinetDarkMat);
+  bFrameTop.position.set(0, 2.27, 0.04);
+  bioDoorGroup.add(bFrameTop);
+
+  const bioLabDoorPivot = new THREE.Group();
+  bioLabDoorPivot.position.set(-0.56, 0, 0);
+  const bDoorPanel = new THREE.Mesh(new THREE.BoxGeometry(1.12, 2.18, 0.08), mats.cabinetMat);
+  bDoorPanel.position.set(0.56, 1.12, 0);
+  bioLabDoorPivot.add(bDoorPanel);
+  const bDoorGlass = new THREE.Mesh(
+    new THREE.BoxGeometry(0.76, 1.15, 0.09),
+    mats.pvcAcrylicWindowMat
+  );
+  bDoorGlass.position.set(0.56, 1.48, 0);
+  bioLabDoorPivot.add(bDoorGlass);
+  const bDoorHandle = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.03, 0.08), mats.brassMat);
+  bDoorHandle.position.set(0.98, 1.05, -0.06);
+  bioLabDoorPivot.add(bDoorHandle);
+  bioDoorGroup.add(bioLabDoorPivot);
+
+  const bSignTex = createGardenSignTexture('DOOR 5 · BIO LAB', 'NATURAL REMEDIES →', '#2dd4bf');
+  disposables.push(bSignTex);
+  const bSignMat = new THREE.MeshBasicMaterial({ map: bSignTex });
+  disposables.push(bSignMat);
+  const bSign = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 0.38), bSignMat);
+  bSign.position.set(0, 2.6, -0.05);
+  bSign.rotation.y = Math.PI;
+  bioDoorGroup.add(bSign);
+
+  const bioBeaconMat = new THREE.MeshBasicMaterial({
+    color: 0x2dd4bf,
+    transparent: true,
+    opacity: 0.9,
+    side: THREE.DoubleSide,
+  });
+  disposables.push(bioBeaconMat);
+  const bioBeacon = new THREE.Mesh(new THREE.RingGeometry(0.32, 0.44, 28), bioBeaconMat);
+  bioBeacon.rotation.x = -Math.PI * 0.5;
+  bioBeacon.position.set(0, 0.04, -0.52);
+  bioDoorGroup.add(bioBeacon);
+
+  const bioPadMat = new THREE.MeshBasicMaterial({
+    color: 0x2dd4bf,
+    transparent: true,
+    opacity: 0.32,
+    side: THREE.DoubleSide,
+  });
+  disposables.push(bioPadMat);
+  const bioPad = new THREE.Mesh(new THREE.PlaneGeometry(1.16, 0.56), bioPadMat);
+  bioPad.rotation.x = -Math.PI * 0.5;
+  bioPad.position.set(0, 0.035, -0.36);
+  bioDoorGroup.add(bioPad);
+
+  // 3. Craftable JoJo Rainwater Harvesting Tank Station (x = 4.5, z = -4.4)
   const jojoRoot = new THREE.Group();
-  jojoRoot.position.set(2.25, 0.03, -1.75);
+  jojoRoot.position.set(4.5, 0.03, -4.4);
   group.add(jojoRoot);
-  colliders.push({ minX: 1.65, maxX: 2.85, minZ: -2.35, maxZ: -1.15 });
+  colliders.push({ minX: 3.85, maxX: 5.15, minZ: -5.05, maxZ: -3.75 });
 
   const jojoPlinth = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.58, 0.1, 24), patioMat);
   jojoPlinth.position.y = 0.05;
@@ -576,11 +647,11 @@ export function buildGardenYard(
     jojoRoot.add(jojoSign);
   }
 
-  // 4. Solar El Niño Weather Forecast Mast (x = -2.25, z = -1.75)
+  // 4. Solar El Niño Weather Forecast Mast (x = 0, z = -4.6)
   const weatherRoot = new THREE.Group();
-  weatherRoot.position.set(-2.25, 0.03, -1.75);
+  weatherRoot.position.set(0, 0.03, -4.6);
   group.add(weatherRoot);
-  colliders.push({ minX: -2.65, maxX: -1.85, minZ: -2.15, maxZ: -1.35 });
+  colliders.push({ minX: -0.45, maxX: 0.45, minZ: -5.05, maxZ: -4.15 });
 
   const weatherPost = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.045, 1.85, 12), mats.stainlessMat);
   weatherPost.position.y = 0.925;
@@ -638,11 +709,11 @@ export function buildGardenYard(
     weatherRoot.add(weatherSign);
   }
 
-  // 5. Centerpiece Modular Vertical Hydroponic Stand (at x = 0, z = -0.85)
+  // 5. Centerpiece Modular Horizontal Hydroponic Pipe Rack (at x = 2.2, z = -1.2)
   const rackRoot = new THREE.Group();
-  rackRoot.position.set(0, 0.03, -0.85);
+  rackRoot.position.set(2.2, 0.03, -1.2);
   group.add(rackRoot);
-  colliders.push({ minX: -1.1, maxX: 1.1, minZ: -1.55, maxZ: -0.15 });
+  colliders.push({ minX: 1.05, maxX: 3.35, minZ: -1.95, maxZ: -0.45 });
 
   const rackBeacon = new THREE.Mesh(
     new THREE.RingGeometry(1.18, 1.26, 36),
@@ -955,14 +1026,14 @@ export function buildGardenYard(
   };
 
   // --------------------------------------------------------------------------
-  // 5c. Allocated 3-Rack Vertical Tower Space (West Patio Bay x = -3.05, z = 1.03)
+  // 5c. Allocated 3-Rack Garden Pods Space (West Patio Bay x = -3.8, z = -1.2)
   // --------------------------------------------------------------------------
-  const VERTICAL_SLOT_Z_OFFSETS = [-1.04, 0, 1.04] as const;
+  const VERTICAL_SLOT_Z_OFFSETS = [-1.45, 0, 1.45] as const;
 
   const verticalZoneRoot = new THREE.Group();
-  verticalZoneRoot.position.set(-3.05, 0.03, 1.03);
+  verticalZoneRoot.position.set(-3.8, 0.03, -1.2);
   group.add(verticalZoneRoot);
-  colliders.push({ minX: -3.65, maxX: -2.45, minZ: -0.62, maxZ: 2.68 });
+  colliders.push({ minX: -4.58, maxX: -3.02, minZ: -3.45, maxZ: 1.05 });
 
   const vDeckMat = new THREE.MeshStandardMaterial({
     color: 0x334155,
@@ -990,15 +1061,15 @@ export function buildGardenYard(
   const vSignMat = new THREE.MeshBasicMaterial({ map: vSignTex });
   disposables.push(vDeckMat, vDeckRimMat, vBayRingMat, vTowerGhostMat, vSignTex, vSignMat);
 
-  const vPlatformSlab = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.055, 3.28), vDeckMat);
+  const vPlatformSlab = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.055, 4.3), vDeckMat);
   vPlatformSlab.position.set(0, 0.0275, 0);
   vPlatformSlab.receiveShadow = true;
   vPlatformSlab.castShadow = true;
   verticalZoneRoot.add(vPlatformSlab);
 
   // Subtle emerald perimeter strip along East edge of the 3-rack platform
-  const vEastCurb = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.062, 3.3), vDeckRimMat);
-  vEastCurb.position.set(0.55, 0.031, 0);
+  const vEastCurb = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.062, 4.32), vDeckRimMat);
+  vEastCurb.position.set(0.66, 0.031, 0);
   verticalZoneRoot.add(vEastCurb);
 
   // Zone Header Post on North end of the West patio pad facing East
@@ -1006,17 +1077,17 @@ export function buildGardenYard(
     new THREE.CylinderGeometry(0.024, 0.028, 1.24, 10),
     mats.darkMetalMat
   );
-  vSignPost.position.set(0.45, 0.62, -1.56);
+  vSignPost.position.set(0.55, 0.62, -2.04);
   vSignPost.castShadow = true;
   verticalZoneRoot.add(vSignPost);
 
   const vSignBoard = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.26, 0.03), mats.cabinetDarkMat);
-  vSignBoard.position.set(0.45, 1.25, -1.56);
+  vSignBoard.position.set(0.55, 1.25, -2.04);
   vSignBoard.rotation.y = Math.PI * 0.5;
   verticalZoneRoot.add(vSignBoard);
 
   const vSignFace = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.23), vSignMat);
-  vSignFace.position.set(0.467, 1.25, -1.56);
+  vSignFace.position.set(0.567, 1.25, -2.04);
   vSignFace.rotation.y = Math.PI * 0.5;
   verticalZoneRoot.add(vSignFace);
 
@@ -3079,10 +3150,16 @@ export function buildGardenYard(
     disposables.forEach((d) => d.dispose());
   };
 
-  const setDoorOpenFactors = (kitchenOpen: number, compostOpen: number, solarOpen = 0) => {
+  const setDoorOpenFactors = (
+    kitchenOpen: number,
+    compostOpen: number,
+    solarOpen = 0,
+    bioLabOpen = 0
+  ) => {
     kitchenDoorPivot.rotation.y = THREE.MathUtils.clamp(kitchenOpen, 0, 1) * 1.25;
     compostDoorPivot.rotation.y = THREE.MathUtils.clamp(compostOpen, 0, 1) * 1.25;
     solarDoorPivot.rotation.y = THREE.MathUtils.clamp(solarOpen, 0, 1) * 1.25;
+    bioLabDoorPivot.rotation.y = THREE.MathUtils.clamp(bioLabOpen, 0, 1) * 1.25;
   };
 
   const setSolarDoorWarning = (active: boolean) => {
@@ -3092,13 +3169,14 @@ export function buildGardenYard(
   return {
     group,
     colliders,
-    rackAnchor: new THREE.Vector3(0, 0, -0.85),
-    verticalRackAnchor: new THREE.Vector3(-2.35, 0, 1.03),
-    jojoAnchor: new THREE.Vector3(2.25, 0, -1.75),
-    weatherAnchor: new THREE.Vector3(-2.25, 0, -1.75),
-    kitchenDoorAnchor: new THREE.Vector3(-1.45, 0, 4.15),
-    compostDoorAnchor: new THREE.Vector3(1.45, 0, 4.15),
-    solarDoorAnchor: new THREE.Vector3(4.35, 0, 2.25),
+    rackAnchor: new THREE.Vector3(2.2, 0, -1.2),
+    verticalRackAnchor: new THREE.Vector3(-2.55, 0, -1.2),
+    jojoAnchor: new THREE.Vector3(4.5, 0, -4.4),
+    weatherAnchor: new THREE.Vector3(0, 0, -4.6),
+    kitchenDoorAnchor: new THREE.Vector3(-4.0, 0, 6.28),
+    compostDoorAnchor: new THREE.Vector3(1.6, 0, 6.28),
+    solarDoorAnchor: new THREE.Vector3(6.3, 0, 2.4),
+    bioLabDoorAnchor: new THREE.Vector3(-6.3, 0, 3.2),
     setDoorOpenFactors,
     setSolarDoorWarning,
     setGardenState,
