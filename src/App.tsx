@@ -345,6 +345,7 @@ export function App() {
   const [bioLabOpen, setBioLabOpen] = useState(false);
   const setBioLabHudOverride = useCallback((_msg: string | null) => {}, []);
   const autoTransferInFlightRef = useRef(false);
+  const kitchenHorizontalTargetRef = useRef<'pod' | 'horizontal_rack'>('horizontal_rack');
   const testAlertCycleRef = useRef(0);
   const transferCompletedKitchenBuildRef = useRef<(opt?: KitchenBuildOption) => void>(() => {});
   const [pwaPromptDismissed, setPwaPromptDismissed] = useState<boolean>(() =>
@@ -469,12 +470,15 @@ export function App() {
         const opt = buildOptionOverride ?? loadKitchenBuildOption(currentProfile.farmerKey);
         const structureType: PodStructureType = opt === 'horizontal' ? 'horizontal' : 'vertical';
         const now = Date.now();
-        const result = assignCompletedKitchenBuildToPod(
-          bioLabStateRef.current.pods,
-          structureType,
-          now
-        );
-        if (result.assignedPodIndex !== null) {
+
+        const tryAssignToGardenPod = (podStructure: PodStructureType): boolean => {
+          const result = assignCompletedKitchenBuildToPod(
+            bioLabStateRef.current.pods,
+            podStructure,
+            now
+          );
+          if (result.assignedPodIndex === null) return false;
+
           const nextBio: BioLabLocalState = {
             ...bioLabStateRef.current,
             pods: result.updatedPods,
@@ -490,7 +494,7 @@ export function App() {
           sceneRef.current?.clearCompletedPipeSilently();
           persistProfileUpdate((prev) => {
             const nextVerticalRacks =
-              structureType === 'vertical'
+              podStructure === 'vertical'
                 ? prev.verticalRacks.map((slot) =>
                     slot.slotIndex === result.assignedPodIndex
                       ? {
@@ -512,7 +516,7 @@ export function App() {
               litresSaved: prev.litresSaved + 9,
               verticalRacks: nextVerticalRacks,
             };
-            if (structureType === 'vertical') {
+            if (podStructure === 'vertical') {
               sceneRef.current?.syncGardenTiers(
                 prev.rackSize,
                 prev.tiers,
@@ -524,20 +528,108 @@ export function App() {
             }
             return nextProfile;
           });
-          const structLabel = STRUCTURE_LABELS[structureType];
+          const structLabel = STRUCTURE_LABELS[podStructure];
           const msg = `${structLabel} completed and placed into Garden Pod ${result.assignedPodIndex + 1}! Head through Door 2 Garden to plant & water.`;
           workshopVoiceover.speakCustom(msg);
-        } else {
-          sceneRef.current?.clearCompletedPipeSilently();
-          persistProfileUpdate((prev) => ({
-            ...prev,
-            kitchenStep: 'GET_SAW',
-          }));
-          const fullMsg =
-            'All 3 Garden Pods are filled! Visit Door 2 Garden to harvest or clear a Pod slot before placing a new build.';
-          setBioLabHudOverride(fullMsg);
-          workshopVoiceover.speakCustom(fullMsg);
+          return true;
+        };
+
+        const tryMountPipeToOriginalRack = (): 'mounted' | 'kept_ready' | 'full' => {
+          const latest = profileRef.current;
+          if (!latest) return 'full';
+          const builtSet = new Set(latest.builtRacks.map((b) => b.rackIndex));
+          let mountIdx = -1;
+          for (let i = 0; i < latest.rackSize; i++) {
+            if (builtSet.has(i) && !latest.tiers[i]?.pipeInstalled) {
+              mountIdx = i;
+              break;
+            }
+          }
+          if (mountIdx !== -1) {
+            persistProfileUpdate((prev) => {
+              const nextTiers: TierSaveState[] = prev.tiers.map((t, idx) =>
+                idx === mountIdx
+                  ? {
+                      ...t,
+                      pipeInstalled: true,
+                      wateredAtMs: t.wateredAtMs ?? now,
+                    }
+                  : t
+              );
+              const nextProfile: FarmerProfile = {
+                ...prev,
+                kitchenStep: 'GET_SAW',
+                tiers: nextTiers,
+                litresSaved: prev.litresSaved + 9,
+              };
+              sceneRef.current?.syncGardenTiers(
+                prev.rackSize,
+                nextTiers,
+                toResilienceState(nextProfile),
+                prev.builtRacks,
+                prev.solar,
+                prev.verticalRacks
+              );
+              return nextProfile;
+            });
+            sceneRef.current?.clearCompletedPipeSilently();
+            workshopVoiceover.speakCustom(
+              `Flat PVC pipe completed and mounted onto Rack ${mountIdx + 1} of ${latest.rackSize} in Door 2 Garden!`
+            );
+            return 'mounted';
+          }
+
+          const hasUnpipedTier = latest.tiers
+            .slice(0, latest.rackSize)
+            .some((t) => !t.pipeInstalled);
+          if (hasUnpipedTier) {
+            workshopVoiceover.speakCustom(
+              'Flat PVC pipe is ready! Head to Door 2 Garden and finish assembling your next 3D rack frame to mount this pipe.'
+            );
+            return 'kept_ready';
+          }
+          return 'full';
+        };
+
+        if (structureType === 'vertical') {
+          if (!tryAssignToGardenPod('vertical')) {
+            sceneRef.current?.clearCompletedPipeSilently();
+            persistProfileUpdate((prev) => ({
+              ...prev,
+              kitchenStep: 'GET_SAW',
+            }));
+            const fullMsg =
+              'All 3 Garden Pods are filled! Visit Door 2 Garden to harvest or clear a Pod slot before placing a new build.';
+            setBioLabHudOverride(fullMsg);
+            workshopVoiceover.speakCustom(fullMsg);
+          }
+          return;
         }
+
+        // Horizontal (Flat PVC Pipe) routing:
+        // - If explicitly launched from Garden Pods ("+ Horizontal Aeroponic"), fill Garden Pods first, then fall back to Original PVC Pipe Rack.
+        // - Otherwise, mount onto Original PVC Pipe Rack (up to all 6 tiers) first, keeping ready if rack frames aren't assembled yet, then fall back to Garden Pods.
+        const target = kitchenHorizontalTargetRef.current;
+        if (target === 'pod') {
+          kitchenHorizontalTargetRef.current = 'horizontal_rack';
+          if (tryAssignToGardenPod('horizontal')) return;
+          const rackOutcome = tryMountPipeToOriginalRack();
+          if (rackOutcome !== 'full') return;
+        } else {
+          const rackOutcome = tryMountPipeToOriginalRack();
+          if (rackOutcome !== 'full') return;
+          if (tryAssignToGardenPod('horizontal')) return;
+        }
+
+        sceneRef.current?.clearCompletedPipeSilently();
+        persistProfileUpdate((prev) => ({
+          ...prev,
+          kitchenStep: 'GET_SAW',
+        }));
+        const fullMsg =
+          'All Original PVC Pipe Rack tiers and all 3 Garden Pods are filled! Harvest, clear a Pod slot, or expand your rack count up to 6 in Door 2 Garden.';
+        setBioLabHudOverride(fullMsg);
+        workshopVoiceover.speakCustom(fullMsg);
       } finally {
         autoTransferInFlightRef.current = false;
       }
@@ -630,14 +722,16 @@ export function App() {
         const matDef = getRackMaterialById(materialId);
         const isRecyclable = matDef.category === 'recyclable';
         const builder = rackBuilderNameRef.current.trim() || profileRef.current?.farmerName || 'Farmer';
+        const builtAtMs = Date.now();
         const record: BuiltRackRecord = {
           rackIndex,
           materialId,
           isRecyclable,
           builderName: builder,
-          builtAtMs: Date.now(),
+          builtAtMs,
           quickBuilt,
         };
+        let autoMountedReadyPipe = false;
         workshopAudio.playPourAndBloom();
         persistProfileUpdate((prev) => {
           const prevExisting = prev.builtRacks.find((b) => b.rackIndex === rackIndex);
@@ -646,25 +740,52 @@ export function App() {
           const earnedBonus =
             isRecyclable && !prevExisting?.isRecyclable ? matDef.ecoPoints : 0;
           const nextEcoPoints = Math.min(100000, prev.ecoBuilderPoints + earnedBonus);
+          const canAutoMountPipe =
+            prev.kitchenStep === 'COMPLETE' &&
+            loadKitchenBuildOption(prev.farmerKey) === 'horizontal' &&
+            rackIndex >= 0 &&
+            rackIndex < prev.rackSize &&
+            !prev.tiers[rackIndex]?.pipeInstalled;
+          autoMountedReadyPipe = canAutoMountPipe;
+          const nextTiers = canAutoMountPipe
+            ? prev.tiers.map((t, idx) =>
+                idx === rackIndex
+                  ? {
+                      ...t,
+                      pipeInstalled: true,
+                      wateredAtMs: t.wateredAtMs ?? builtAtMs,
+                    }
+                  : t
+              )
+            : prev.tiers;
+          const nextProfile: FarmerProfile = {
+            ...prev,
+            builtRacks: nextBuiltRacks,
+            ecoBuilderPoints: nextEcoPoints,
+            tiers: nextTiers,
+            kitchenStep: canAutoMountPipe ? 'GET_SAW' : prev.kitchenStep,
+            litresSaved: canAutoMountPipe ? prev.litresSaved + 9 : prev.litresSaved,
+          };
           sceneRef.current?.syncGardenTiers(
             prev.rackSize,
-            prev.tiers,
-            toResilienceState(prev),
+            nextTiers,
+            toResilienceState(nextProfile),
             nextBuiltRacks,
             prev.solar,
             prev.verticalRacks
           );
-          return {
-            ...prev,
-            builtRacks: nextBuiltRacks,
-            ecoBuilderPoints: nextEcoPoints,
-          };
+          return nextProfile;
         });
+        if (autoMountedReadyPipe) {
+          sceneRef.current?.clearCompletedPipeSilently();
+        }
         workshopVoiceover.speakCustom(
           `Rack ${rackIndex + 1} built in 3D with ${matDef.name} by ${builder}! ${
-            isRecyclable
-              ? 'Eco-Builder bonus points awarded for choosing a recyclable frame.'
-              : 'Ready for your self-watering PVC pipe and seeds!'
+            autoMountedReadyPipe
+              ? 'Your ready flat PVC pipe was automatically mounted onto this rack!'
+              : isRecyclable
+                ? 'Eco-Builder bonus points awarded for choosing a recyclable frame.'
+                : 'Ready for your self-watering PVC pipe and seeds!'
           }`
         );
       },
@@ -1157,6 +1278,7 @@ export function App() {
         : rawProfile;
 
       saveActiveSession({ role: 'student', key: spawnProfile.farmerKey });
+      kitchenHorizontalTargetRef.current = 'horizontal_rack';
       setParentProfile(null);
       setAdminProfile(null);
       profileRef.current = spawnProfile;
@@ -1338,6 +1460,7 @@ export function App() {
     setParentProfile(null);
     setAdminProfile(null);
     setLoginError(null);
+    kitchenHorizontalTargetRef.current = 'horizontal_rack';
     profileRef.current = null;
   }, []);
 
@@ -1368,6 +1491,9 @@ export function App() {
 
   const handleSelectKitchenBuildOption = useCallback((option: KitchenBuildOption) => {
     setBioLabHudOverride(null);
+    if (option === 'horizontal') {
+      kitchenHorizontalTargetRef.current = 'horizontal_rack';
+    }
     const key = profileRef.current?.farmerKey;
     if (key) {
       saveKitchenBuildOption(key, option);
@@ -2680,6 +2806,20 @@ export function App() {
 
   const handleBuildAnotherPipe = useCallback(() => {
     setBioLabHudOverride(null);
+    kitchenHorizontalTargetRef.current = 'horizontal_rack';
+    const key = profileRef.current?.farmerKey;
+    if (key) {
+      saveKitchenBuildOption(key, 'horizontal');
+    }
+    sceneRef.current?.setKitchenBuildOption('horizontal', true);
+    setRackPanelOpen(false);
+    setBioLabOpen(false);
+    sceneRef.current?.switchZone('kitchen', true);
+  }, []);
+
+  const handleBuildHorizontalPodInKitchen = useCallback(() => {
+    setBioLabHudOverride(null);
+    kitchenHorizontalTargetRef.current = 'pod';
     const key = profileRef.current?.farmerKey;
     if (key) {
       saveKitchenBuildOption(key, 'horizontal');
@@ -2692,6 +2832,7 @@ export function App() {
 
   const handleBuildVerticalTowerInKitchen = useCallback(() => {
     setBioLabHudOverride(null);
+    kitchenHorizontalTargetRef.current = 'horizontal_rack';
     const key = profileRef.current?.farmerKey;
     if (key) {
       saveKitchenBuildOption(key, 'tower');
@@ -3957,7 +4098,7 @@ export function App() {
           onClearPod={handleClearPod}
           onOpenBioLab={() => handleOpenBioLab()}
           onBuildPodInKitchen={(opt) =>
-            opt === 'tower' ? handleBuildVerticalTowerInKitchen() : handleBuildAnotherPipe()
+            opt === 'tower' ? handleBuildVerticalTowerInKitchen() : handleBuildHorizontalPodInKitchen()
           }
         />
       )}

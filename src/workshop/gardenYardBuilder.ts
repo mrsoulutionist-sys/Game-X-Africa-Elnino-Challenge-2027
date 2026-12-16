@@ -1480,8 +1480,13 @@ export function buildGardenYard(
     });
 
     if (sig === cachedRackSig) {
-      tiers.forEach((t, idx) => {
-        if (tierVisuals[idx]) tierVisuals[idx].tier = t;
+      const byTierIndex = new Map<number, TierSaveState>();
+      tiers.forEach((t) => byTierIndex.set(t.tierIndex, t));
+      tierVisuals.forEach((tv) => {
+        const updated = byTierIndex.get(tv.tier.tierIndex);
+        if (updated) {
+          tv.tier = updated;
+        }
       });
     } else {
       cachedRackSig = sig;
