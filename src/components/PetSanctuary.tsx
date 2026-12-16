@@ -73,7 +73,6 @@ export const PetSanctuary: React.FC<PetSanctuaryProps> = ({
     adoptedPets[0]?.id ?? null
   );
   const [petMotion, setPetMotion] = useState<PetMotionState>('idle');
-  const [speechBubble, setSpeechBubble] = useState<{ title?: string; text: string } | null>(null);
   const [inspectedPartId, setInspectedPartId] = useState<string | null>(null);
   const [floatingTokens, setFloatingTokens] = useState<FloatingCareToken[]>([]);
   const [activeBowlAction, setActiveBowlAction] = useState<'feed' | 'water' | null>(null);
@@ -173,9 +172,7 @@ export const PetSanctuary: React.FC<PetSanctuaryProps> = ({
       setCheckoutPet(null);
       setActiveTab('habitat');
       triggerMotion('hop', 900);
-      setSpeechBubble({
-        text: `Welcome home! ${checkoutPet.name} is thrilled to join your ${profile.schoolName} sanctuary, ${profile.pseudonym}!`,
-      });
+      spawnCareTokens('🌿');
     } catch (err) {
       setSanctuaryError(
         err instanceof Error
@@ -208,13 +205,11 @@ export const PetSanctuary: React.FC<PetSanctuaryProps> = ({
 
   const handleSayHi = async () => {
     if (!activeAdoptedPet || !activeCatalog) return;
-    const greetings = activeCatalog.greetingTemplates(profile.pseudonym);
-    const msg = greetings[interactionIndexRef.current % greetings.length];
     interactionIndexRef.current += 1;
 
     setInspectedPartId(null);
+    spawnCareTokens('👋');
     triggerMotion('hop', 820);
-    setSpeechBubble({ text: msg });
 
     const now = Date.now();
     await persistPetCare(activeAdoptedPet.id, (pet) => {
@@ -229,14 +224,11 @@ export const PetSanctuary: React.FC<PetSanctuaryProps> = ({
 
   const handlePetAndCuddle = async () => {
     if (!activeAdoptedPet || !activeCatalog) return;
-    const reactions = activeCatalog.cuddleReactions;
-    const msg = reactions[interactionIndexRef.current % reactions.length];
     interactionIndexRef.current += 1;
 
     setInspectedPartId(null);
     spawnCareTokens('❤️');
     triggerMotion('hop', 820);
-    setSpeechBubble({ text: msg });
 
     const now = Date.now();
     await persistPetCare(activeAdoptedPet.id, (pet) => {
@@ -252,8 +244,6 @@ export const PetSanctuary: React.FC<PetSanctuaryProps> = ({
 
   const handleFeedPet = async () => {
     if (!activeAdoptedPet || !activeCatalog) return;
-    const reactions = activeCatalog.feedReactions;
-    const msg = reactions[interactionIndexRef.current % reactions.length];
     interactionIndexRef.current += 1;
 
     const snackEmoji = activeAdoptedPet.id === 'zuri-rabbit' ? '🥕' : '🥬';
@@ -261,7 +251,6 @@ export const PetSanctuary: React.FC<PetSanctuaryProps> = ({
     spawnCareTokens(snackEmoji);
     triggerBowlHighlight('feed');
     triggerMotion('hop', 860);
-    setSpeechBubble({ title: 'Fresh Garden Meal', text: msg });
 
     const now = Date.now();
     await persistPetCare(activeAdoptedPet.id, (pet) => {
@@ -278,15 +267,12 @@ export const PetSanctuary: React.FC<PetSanctuaryProps> = ({
 
   const handleGiveWater = async () => {
     if (!activeAdoptedPet || !activeCatalog) return;
-    const reactions = activeCatalog.waterReactions;
-    const msg = reactions[interactionIndexRef.current % reactions.length];
     interactionIndexRef.current += 1;
 
     setInspectedPartId(null);
     spawnCareTokens('💧');
     triggerBowlHighlight('water');
     triggerMotion('hop', 860);
-    setSpeechBubble({ title: 'Fresh JoJo Rainwater', text: msg });
 
     const now = Date.now();
     await persistPetCare(activeAdoptedPet.id, (pet) => {
@@ -303,13 +289,11 @@ export const PetSanctuary: React.FC<PetSanctuaryProps> = ({
 
   const handlePlayTogether = async () => {
     if (!activeAdoptedPet || !activeCatalog) return;
-    const trivia = activeCatalog.natureTrivia;
-    const msg = trivia[interactionIndexRef.current % trivia.length];
     interactionIndexRef.current += 1;
 
     setInspectedPartId(null);
+    spawnCareTokens('🌿');
     triggerMotion('play', 920);
-    setSpeechBubble({ title: 'Nature Discovery', text: msg });
 
     const now = Date.now();
     await persistPetCare(activeAdoptedPet.id, (pet) => {
@@ -334,10 +318,6 @@ export const PetSanctuary: React.FC<PetSanctuaryProps> = ({
 
     setInspectedPartId(found.partId);
     triggerMotion('hop', 760);
-    setSpeechBubble({
-      title: found.label,
-      text: found.fact,
-    });
 
     const now = Date.now();
     await persistPetCare(activeAdoptedPet.id, (pet) => {
@@ -576,7 +556,6 @@ export const PetSanctuary: React.FC<PetSanctuaryProps> = ({
                           onClick={() => {
                             setFocusedPetId(pet.id);
                             setInspectedPartId(null);
-                            setSpeechBubble(null);
                             triggerMotion('hop', 700);
                           }}
                           className={`whitespace-nowrap shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
@@ -631,7 +610,6 @@ export const PetSanctuary: React.FC<PetSanctuaryProps> = ({
                           onClick={() => {
                             setFocusedPetId(companion.id);
                             setInspectedPartId(null);
-                            setSpeechBubble(null);
                             triggerMotion('hop', 700);
                           }}
                           title={`Say hello to ${companion.name}`}
@@ -643,25 +621,8 @@ export const PetSanctuary: React.FC<PetSanctuaryProps> = ({
                         </button>
                       ))}
 
-                    {/* Active Pet Centerpiece + Speech Bubble + Floating Hearts */}
+                    {/* Active Pet Centerpiece + Floating Hearts */}
                     <div className="absolute inset-x-0 bottom-2 flex flex-col items-center justify-end pointer-events-none px-3">
-                      {speechBubble && (
-                        <div
-                          key={`${speechBubble.title ?? ''}:${speechBubble.text}`}
-                          className="animate-bubble-pop relative mb-1.5 max-w-md rounded-2xl border border-[#007749]/35 bg-white/95 px-3.5 py-2 text-center text-xs sm:text-sm font-medium text-[#1E293B] shadow-lg"
-                        >
-                          {speechBubble.title && (
-                            <p className="text-[11px] font-bold uppercase tracking-wider text-[#007749] mb-0.5">
-                              {speechBubble.title}
-                            </p>
-                          )}
-                          <p>{speechBubble.text}</p>
-                          <span
-                            aria-hidden="true"
-                            className="absolute -bottom-1.5 left-1/2 h-3 w-3 -translate-x-1/2 rotate-45 border-b border-r border-[#007749]/35 bg-white"
-                          />
-                        </div>
-                      )}
 
                       <div className="relative flex items-center justify-center pointer-events-auto">
                         {/* Floating Care Tokens Layer (Hearts, Greens, Water) */}
@@ -965,6 +926,16 @@ export const PetSanctuary: React.FC<PetSanctuaryProps> = ({
                           );
                         })}
                       </div>
+                      {inspectedPartId && (() => {
+                        const fact = activeCatalog.bodyPartFacts.find((p) => p.partId === inspectedPartId);
+                        if (!fact) return null;
+                        return (
+                          <div className="mt-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-700">
+                            <span className="font-bold text-[#007749]">{fact.label}: </span>
+                            <span>{fact.fact}</span>
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {onOpenProduceStore && (

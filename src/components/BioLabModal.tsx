@@ -30,10 +30,10 @@ interface BioLabModalProps {
   craftedRemedy: CraftedRemedyItem | null;
   unlockedRemedies: BioAlertType[];
   crisisStatus: CrisisWindowStatus;
-  hudGuidanceText: string;
   profESpeaking: boolean;
   onClose: () => void;
   onHudGuidance: (text: string) => void;
+  onReplayVoiceover?: () => void;
   onTriggerTestAlert: () => void;
   onCraftRemedy: (
     alertType: BioAlertType,
@@ -59,10 +59,10 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
   craftedRemedy,
   unlockedRemedies,
   crisisStatus,
-  hudGuidanceText,
   profESpeaking,
   onClose,
   onHudGuidance,
+  onReplayVoiceover,
   onTriggerTestAlert,
   onCraftRemedy,
   onDiscardRemedy,
@@ -172,6 +172,24 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                onReplayVoiceover
+                  ? onReplayVoiceover()
+                  : onHudGuidance(
+                      guidedRecipe
+                        ? guidedRecipe.hudSummary
+                        : 'Select a recipe or follow glowing orbs during an active 15:00–19:00 alert to brew organic plant protection.'
+                    )
+              }
+              title="Play Prof. E spoken audio guide"
+              aria-label="Play Prof. E spoken audio guide"
+              className="shrink-0 w-8 h-8 rounded-lg bg-slate-950 hover:bg-slate-800 border border-emerald-500/45 overflow-hidden flex items-end justify-center cursor-pointer"
+            >
+              <EinsteinSvgPortrait speaking={profESpeaking} />
+            </button>
+
             <span
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold border ${
                 crisisStatus.isActiveWindow
@@ -200,24 +218,6 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
             >
               <X className="w-4 h-4" />
             </button>
-          </div>
-        </div>
-
-        {/* Fixed Non-Overlapping Prof. E HUD Instruction Strip */}
-        <div className="px-4 py-2.5 border-b border-emerald-500/25 bg-slate-900/95 flex items-center gap-3">
-          <div className="shrink-0 w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-slate-950 border border-emerald-500/45 overflow-hidden flex items-end justify-center">
-            <EinsteinSvgPortrait speaking={profESpeaking} />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="text-[10px] font-mono uppercase tracking-wider text-emerald-400 font-bold">
-              Prof. E · Bio Lab Guidance
-            </div>
-            <p className="text-xs sm:text-sm text-slate-100 leading-snug">
-              {guidedRecipe
-                ? hudGuidanceText || guidedRecipe.hudSummary
-                : hudGuidanceText ||
-                  'Select a recipe or follow glowing orbs during an active 15:00–19:00 alert to brew organic plant protection.'}
-            </p>
           </div>
         </div>
 

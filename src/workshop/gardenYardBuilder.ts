@@ -1483,10 +1483,9 @@ export function buildGardenYard(
       tiers.forEach((t, idx) => {
         if (tierVisuals[idx]) tierVisuals[idx].tier = t;
       });
-      return;
-    }
-    cachedRackSig = sig;
-    clearDynamicRack();
+    } else {
+      cachedRackSig = sig;
+      clearDynamicRack();
 
     const topHeight = 0.45 + (clampedSize - 1) * 0.31 + 0.25;
     const firstBuilt = builtMap.get(0) ?? builtRacks?.[0];
@@ -1801,10 +1800,10 @@ export function buildGardenYard(
             mats.stemMat,
             disposables
           );
-          sprout.position.y = 0.01;
-          sprout.scale.set(0.05, 0.05, 0.05);
+          sprout.position.y = 0.012;
+          sprout.scale.set(0.34, 0.34, 0.34);
           pod.add(sprout);
-          sprouts.push(sprout);
+        sprouts.push(sprout);
         }
 
         pipeGroup.add(pod);
@@ -1817,6 +1816,7 @@ export function buildGardenYard(
         pulses,
         harvestRing,
       });
+    }
     }
 
     // --------------------------------------------------------------------------
@@ -2101,8 +2101,8 @@ export function buildGardenYard(
                 mats.stemMat,
                 dynamicVerticalDisposables
               );
-              sprout.position.y = 0.01;
-              sprout.scale.set(0.06, 0.06, 0.06);
+              sprout.position.y = 0.012;
+              sprout.scale.set(0.34, 0.34, 0.34);
               cupGroup.add(sprout);
               hSprouts.push(sprout);
             }
@@ -2130,8 +2130,12 @@ export function buildGardenYard(
 
         const effectiveVerticalBuilt = slot.built || podStruct === 'vertical';
         const effectiveTowerInstalled = slot.towerInstalled || podStruct === 'vertical';
-        const effectiveCropId = podStruct === 'vertical' ? pod.cropId : slot.cropId;
-        const effectiveWateredAt = podStruct === 'vertical' ? pod.wateredAtMs : slot.wateredAtMs;
+        const effectiveCropId =
+          podStruct === 'vertical' ? (pod.cropId ?? slot.cropId) : (slot.cropId ?? pod?.cropId ?? null);
+        const effectiveWateredAt =
+          podStruct === 'vertical'
+            ? (pod.wateredAtMs ?? slot.wateredAtMs)
+            : (slot.wateredAtMs ?? pod?.wateredAtMs ?? null);
 
         const isBuilt = effectiveVerticalBuilt;
         const isAssembling = vActiveIdx === slot.slotIndex && Boolean(verticalBuildSession);
@@ -2438,7 +2442,7 @@ export function buildGardenYard(
               dynamicVerticalDisposables
             );
             canopy.position.y = 0.044;
-            canopy.scale.set(0.08, 0.08, 0.08);
+            canopy.scale.set(0.42, 0.42, 0.42);
             portMount.add(canopy);
             sprouts.push(canopy);
           }
@@ -3064,7 +3068,7 @@ export function buildGardenYard(
       }
 
       if (tv.sprouts.length > 0) {
-        const s = 0.12 + (live.growthPct / 100) * 0.92;
+        const s = 0.34 + (live.growthPct / 100) * 0.85;
         tv.sprouts.forEach((sp, sidx) => {
           sp.scale.set(s, s, s);
           sp.rotation.z = Math.sin(time * leafSwayFreq + sidx + idx) * leafSwayAmp;
@@ -3081,7 +3085,12 @@ export function buildGardenYard(
 
     verticalTowerVisuals.forEach((tv, idx) => {
       const effectiveTier: TierSaveState = tv.pod?.structureType
-        ? gardenPodToTierState(tv.pod)
+        ? {
+            ...gardenPodToTierState(tv.pod),
+            cropId: tv.pod.cropId ?? tv.slot.cropId,
+            plantedAtMs: tv.pod.plantedAtMs ?? tv.slot.plantedAtMs,
+            wateredAtMs: tv.pod.wateredAtMs ?? tv.slot.wateredAtMs,
+          }
         : {
             tierIndex: tv.slot.slotIndex,
             pipeInstalled: tv.slot.built && tv.slot.towerInstalled,
@@ -3123,7 +3132,7 @@ export function buildGardenYard(
       }
 
       if (tv.sprouts.length > 0) {
-        const s = (isHorizontalPod ? 0.12 : 0.16) + (live.growthPct / 100) * 0.92;
+        const s = (isHorizontalPod ? 0.34 : 0.42) + (live.growthPct / 100) * 0.85;
         tv.sprouts.forEach((sp, sidx) => {
           sp.scale.set(s, s, s);
           sp.rotation.z = Math.sin(time * leafSwayFreq + sidx + idx) * leafSwayAmp;

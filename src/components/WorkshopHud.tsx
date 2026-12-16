@@ -105,7 +105,6 @@ interface WorkshopHudProps {
   onOpenBioLab: () => void;
   crisisStatus: CrisisWindowStatus;
   onTriggerTestAlert: () => void;
-  hudInstructionText: string;
   profESpeaking: boolean;
   leaderboardOpen: boolean;
   onToggleLeaderboard: () => void;
@@ -176,7 +175,6 @@ export const WorkshopHud: React.FC<WorkshopHudProps> = ({
   onOpenBioLab,
   crisisStatus,
   onTriggerTestAlert,
-  hudInstructionText,
   profESpeaking,
   leaderboardOpen,
   onToggleLeaderboard,
@@ -812,32 +810,26 @@ export const WorkshopHud: React.FC<WorkshopHudProps> = ({
           </div>
         </div>
 
-        {/* Row 2b: Fixed Non-Overlapping Prof. E HUD Instruction Strip & 15:00–19:00 Crisis Status */}
-        <div className="pointer-events-auto w-full rounded-xl bg-slate-950/92 border border-emerald-500/40 px-2.5 py-1.5 sm:px-3 sm:py-2 shadow-xl flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-2">
-          <div className="flex items-center gap-2.5 min-w-0 w-full sm:w-auto sm:flex-1">
-            <div className="shrink-0 w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-slate-900 border border-emerald-500/45 overflow-hidden flex items-end justify-center">
-              <EinsteinSvgPortrait speaking={profESpeaking} />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono uppercase tracking-wider text-emerald-400 font-bold">
-                <span>Prof. E · Walkthrough Guide</span>
-                {activePodAlert && (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300">
-                    <AlertTriangle className="w-2.5 h-2.5" />
-                    <span>
-                      Pod {activePodAlert.podIndex + 1}: {activePodAlert.activeAlert?.title}
-                    </span>
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] sm:text-xs text-slate-100 leading-snug line-clamp-2">
-                {hudInstructionText}
-              </p>
-            </div>
-          </div>
+        {/* Row 2b: Compact Non-Blocking Audio Portrait & 15:00–19:00 Crisis / Bio Lab Controls */}
+        <div className="pointer-events-auto self-end flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-950/90 border border-emerald-500/35 px-2 py-1 shadow-xl">
+          <button
+            type="button"
+            onClick={onReplayVoiceover}
+            title="Play Prof. E spoken audio guide"
+            aria-label="Play Prof. E spoken audio guide"
+            className="shrink-0 w-8 h-8 rounded-lg bg-slate-900 hover:bg-slate-800 border border-emerald-500/45 overflow-hidden flex items-end justify-center cursor-pointer transition-colors"
+          >
+            <EinsteinSvgPortrait speaking={profESpeaking} />
+          </button>
 
-          <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-auto sm:ml-auto">
-            {activePodAlert ? (
+          {activePodAlert ? (
+            <>
+              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[10px] font-mono font-bold whitespace-nowrap">
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+                <span>
+                  Pod {activePodAlert.podIndex + 1}: {activePodAlert.activeAlert?.title}
+                </span>
+              </span>
               <button
                 type="button"
                 onClick={onOpenBioLab}
@@ -846,42 +838,42 @@ export const WorkshopHud: React.FC<WorkshopHudProps> = ({
                 <FlaskConical className="w-3 h-3" />
                 <span>Open Bio Lab</span>
               </button>
-            ) : craftedRemedy ? (
+            </>
+          ) : craftedRemedy ? (
+            <button
+              type="button"
+              onClick={() => onOpenRackManager('pods')}
+              className="animate-crafted-glow inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>
+                {craftedRemedy.targetPodIndex !== null
+                  ? `Apply to Pod ${craftedRemedy.targetPodIndex + 1}`
+                  : 'Apply to Pods & Racks'}
+              </span>
+            </button>
+          ) : (
+            <>
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-mono border whitespace-nowrap ${
+                  crisisStatus.isActiveWindow
+                    ? 'bg-amber-500/15 text-amber-200 border-amber-400/45'
+                    : 'bg-slate-900 text-slate-300 border-slate-700'
+                }`}
+              >
+                <Clock className="w-3 h-3 shrink-0" />
+                <span>{crisisStatus.badgeText}</span>
+              </span>
               <button
                 type="button"
-                onClick={() => onOpenRackManager('pods')}
-                className="animate-crafted-glow inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                onClick={onTriggerTestAlert}
+                title="Trigger a sample Bio Lab alert for facilitator testing"
+                className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-amber-300 border border-amber-500/35 text-[10px] font-semibold cursor-pointer whitespace-nowrap"
               >
-                <Sparkles className="w-3 h-3" />
-                <span>
-                  {craftedRemedy.targetPodIndex !== null
-                    ? `Apply to Pod ${craftedRemedy.targetPodIndex + 1}`
-                    : 'Apply to Pods & Racks'}
-                </span>
+                Test Alert
               </button>
-            ) : (
-              <>
-                <span
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-mono border whitespace-nowrap ${
-                    crisisStatus.isActiveWindow
-                      ? 'bg-amber-500/15 text-amber-200 border-amber-400/45'
-                      : 'bg-slate-900 text-slate-300 border-slate-700'
-                  }`}
-                >
-                  <Clock className="w-3 h-3 shrink-0" />
-                  <span>{crisisStatus.badgeText}</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={onTriggerTestAlert}
-                  title="Trigger a sample Bio Lab alert for facilitator testing"
-                  className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-amber-300 border border-amber-500/35 text-[10px] font-semibold cursor-pointer whitespace-nowrap"
-                >
-                  Test Alert
-                </button>
-              </>
-            )}
-          </div>
+            </>
+          )}
         </div>
 
         {/* Row 4: Collapsible Live Crop Progress Dropdown Overlay (Door 2) */}
