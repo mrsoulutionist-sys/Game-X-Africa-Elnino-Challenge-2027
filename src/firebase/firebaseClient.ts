@@ -436,8 +436,10 @@ export function normalizeSchoolKey(schoolName: string): string {
 const VALID_KITCHEN_STEPS: Set<BuildStepId> = new Set([
   'GET_SAW',
   'CUT_AND_ASSEMBLE_PVC',
+  'FIT_END_CAPS',
   'GET_DRILL',
   'DRILL_PORTS',
+  'INSERT_NET_CUPS',
   'GET_WICKS',
   'THREAD_WICKS_AND_PLANT',
   'FILL_AT_SINK',

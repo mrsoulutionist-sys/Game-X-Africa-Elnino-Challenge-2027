@@ -3,8 +3,10 @@ export type KitchenBuildOption = 'tower' | 'horizontal';
 export type BuildStepId =
   | 'GET_SAW'
   | 'CUT_AND_ASSEMBLE_PVC'
+  | 'FIT_END_CAPS'
   | 'GET_DRILL'
   | 'DRILL_PORTS'
+  | 'INSERT_NET_CUPS'
   | 'GET_WICKS'
   | 'THREAD_WICKS_AND_PLANT'
   | 'FILL_AT_SINK'
@@ -14,8 +16,10 @@ export type BuildStepId =
 export type ToolId =
   | 'none'
   | 'hacksaw'
+  | 'end_caps'
   | 'tower_base'
   | 'drill'
+  | 'net_cups'
   | 'wicks'
   | 'tower_pods'
   | 'pitcher_empty'
@@ -52,7 +56,7 @@ export const BUILD_STEPS: Record<BuildStepId, StepDefinition> = {
   GET_SAW: {
     id: 'GET_SAW',
     stepNumber: 1,
-    totalSteps: 8,
+    totalSteps: 10,
     title: 'Pick Up Hacksaw',
     instruction: 'Walk to the West quartz counter and pick up the Hacksaw.',
     actionLabel: 'Pick Up Hacksaw',
@@ -67,23 +71,39 @@ export const BUILD_STEPS: Record<BuildStepId, StepDefinition> = {
   CUT_AND_ASSEMBLE_PVC: {
     id: 'CUT_AND_ASSEMBLE_PVC',
     stepNumber: 2,
-    totalSteps: 8,
-    title: 'Aim & Saw PVC Manifold',
-    instruction: 'At the island, aim the center reticle at each glowing cut mark and hold to saw & fit the elbows.',
+    totalSteps: 10,
+    title: 'Aim & Saw PVC Pipe',
+    instruction: 'At the island, aim the center reticle at each glowing cut mark and hold to saw both ends of the PVC pipe.',
     actionLabel: 'Hold to Saw Cut',
     holdMode: true,
     targetZone: 'workbench',
-    scienceNote: '90° elbow fittings form a watertight horizontal reservoir channel with a side fill riser—zero glue fumes or pumps required.',
+    scienceNote: 'Square perpendicular hacksaw cuts leave smooth pipe ends ready to receive watertight side caps and elbows.',
     gradeNotes: {
-      '4-6': 'Cutting straight marks lets the 90° elbow snap tightly onto the pipe so water stays inside.',
-      '7-9': 'Accurate perpendicular cuts seat cleanly into 90° elbow sockets to form a passive horizontal reservoir.',
-      '10-12': 'Square kerf cuts maximize socket contact area in 90° elbow fittings, creating a zero-pump hydrostatic manifold.',
+      '4-6': 'Cutting straight marks lets the end caps and elbow slide cleanly onto the PVC pipe without leaks.',
+      '7-9': 'Accurate perpendicular cuts ensure tight socket contact before fitting the end caps on both sides.',
+      '10-12': 'Square kerf cuts minimize stress risers and maximize socket contact area in PVC manifold fittings.',
+    },
+  },
+  FIT_END_CAPS: {
+    id: 'FIT_END_CAPS',
+    stepNumber: 3,
+    totalSteps: 10,
+    title: 'Fit End Caps (Both Sides)',
+    instruction: 'Aim at the left elbow & riser and right end cap on the cut PVC pipe (hold Action or tap each end) to seal both sides.',
+    actionLabel: 'Hold to Fit End Cap',
+    holdMode: true,
+    targetZone: 'workbench',
+    scienceNote: 'Sealing one end with an end cap and the other with a 90° fill elbow turns the pipe into a passive horizontal reservoir.',
+    gradeNotes: {
+      '4-6': 'Snap the elbow onto the left end and the cap onto the right end so water stays safely inside the pipe!',
+      '7-9': 'Fitting caps on both ends encloses the horizontal water channel with a side fill riser—no glue fumes or pumps needed.',
+      '10-12': 'An end-cap seal paired with a 90° elbow riser forms a watertight zero-pump hydrostatic manifold.',
     },
   },
   GET_DRILL: {
     id: 'GET_DRILL',
-    stepNumber: 3,
-    totalSteps: 8,
+    stepNumber: 4,
+    totalSteps: 10,
     title: 'Equip Hole-Saw Drill',
     instruction: 'Walk to the North-East counter to grab the Cordless Drill with a Hole-Saw bit.',
     actionLabel: 'Equip Drill',
@@ -97,8 +117,8 @@ export const BUILD_STEPS: Record<BuildStepId, StepDefinition> = {
   },
   DRILL_PORTS: {
     id: 'DRILL_PORTS',
-    stepNumber: 4,
-    totalSteps: 8,
+    stepNumber: 5,
+    totalSteps: 10,
     title: 'Aim & Drill 4 Planting Ports',
     instruction: 'Aim your reticle at each of the 4 top port marks on the PVC pipe and hold to bore every hole.',
     actionLabel: 'Hold to Drill Port',
@@ -111,10 +131,26 @@ export const BUILD_STEPS: Record<BuildStepId, StepDefinition> = {
       '10-12': 'Axial spacing (28 cm) balances pipe beam rigidity against photosynthetic canopy spacing and root zone separation.',
     },
   },
+  INSERT_NET_CUPS: {
+    id: 'INSERT_NET_CUPS',
+    stepNumber: 6,
+    totalSteps: 10,
+    title: 'Insert 4 Net Cups Individually',
+    instruction: 'Aim at each of the 4 drilled holes one by one (hold Action or tap each hole) to seat all 4 net cups.',
+    actionLabel: 'Insert Net Cup',
+    holdMode: true,
+    targetZone: 'workbench',
+    scienceNote: 'Slotted net cups suspend roots securely in the upper air gap while leaving openings for cotton capillary wicks.',
+    gradeNotes: {
+      '4-6': 'Drop one black net cup into each hole you drilled so every seed has its own little basket!',
+      '7-9': 'Seating each net cup individually checks hole fit and keeps roots suspended above the waterline.',
+      '10-12': 'Flanged net-cup baskets rest on the drilled PVC crown, isolating the aerobic root crown above the channel water level.',
+    },
+  },
   GET_WICKS: {
     id: 'GET_WICKS',
-    stepNumber: 5,
-    totalSteps: 8,
+    stepNumber: 7,
+    totalSteps: 10,
     title: 'Collect Wicks, Soil/LECA & Seeds',
     instruction: 'Pick up the cotton Capillary Wicks and Soil/LECA caddy from the South-East counter.',
     actionLabel: 'Take Wicks & Soil',
@@ -128,10 +164,10 @@ export const BUILD_STEPS: Record<BuildStepId, StepDefinition> = {
   },
   THREAD_WICKS_AND_PLANT: {
     id: 'THREAD_WICKS_AND_PLANT',
-    stepNumber: 6,
-    totalSteps: 8,
+    stepNumber: 8,
+    totalSteps: 10,
     title: 'Thread Wicks & Pack Soil',
-    instruction: 'At the island workbench, drop cotton wicks into the PVC channel and pack soil/LECA.',
+    instruction: 'At the island workbench, thread a cotton wick through each seated net cup into the PVC channel and pack soil/LECA.',
     actionLabel: 'Install Wicks & Soil',
     targetZone: 'workbench',
     scienceNote: 'Adhesion and cohesion inside narrow cotton fibers pull water upward across the root air gap via capillary action.',
@@ -143,8 +179,8 @@ export const BUILD_STEPS: Record<BuildStepId, StepDefinition> = {
   },
   FILL_AT_SINK: {
     id: 'FILL_AT_SINK',
-    stepNumber: 7,
-    totalSteps: 8,
+    stepNumber: 9,
+    totalSteps: 10,
     title: 'Fill Pitcher at Kitchen Sink',
     instruction: 'Walk to the kitchen sink basin and fill the water pitcher under the gooseneck faucet.',
     actionLabel: 'Turn On Tap & Fill',
@@ -158,8 +194,8 @@ export const BUILD_STEPS: Record<BuildStepId, StepDefinition> = {
   },
   POUR_AND_GROW: {
     id: 'POUR_AND_GROW',
-    stepNumber: 8,
-    totalSteps: 8,
+    stepNumber: 10,
+    totalSteps: 10,
     title: 'Test Wicking & Stabilize Water',
     instruction: 'Return to the island workbench and pour water into the PVC riser to prime capillary action.',
     actionLabel: 'Prime & Test Pipe',
@@ -173,8 +209,8 @@ export const BUILD_STEPS: Record<BuildStepId, StepDefinition> = {
   },
   COMPLETE: {
     id: 'COMPLETE',
-    stepNumber: 8,
-    totalSteps: 8,
+    stepNumber: 10,
+    totalSteps: 10,
     title: 'Pipe Ready · Walk to Garden',
     instruction: 'Walk through the South Garden Yard door behind you to mount this PVC pipe on your rack!',
     actionLabel: 'Walk Through Door',
@@ -192,7 +228,7 @@ export const TOWER_BUILD_STEPS: Record<BuildStepId, StepDefinition> = {
   GET_SAW: {
     id: 'GET_SAW',
     stepNumber: 1,
-    totalSteps: 8,
+    totalSteps: 10,
     title: 'Collect Reservoir Base',
     instruction: 'Walk into the open East Vertical Bay and pick up the Circular Reservoir Base & Lid from the North counter.',
     actionLabel: 'Pick Up Reservoir Base',
@@ -207,7 +243,7 @@ export const TOWER_BUILD_STEPS: Record<BuildStepId, StepDefinition> = {
   CUT_AND_ASSEMBLE_PVC: {
     id: 'CUT_AND_ASSEMBLE_PVC',
     stepNumber: 2,
-    totalSteps: 8,
+    totalSteps: 10,
     title: 'Lock Tower onto Base',
     instruction: 'At the Vertical Bay pedestal, aim your reticle at both glowing base clamps and hold to seat the upright PVC tower on the base.',
     actionLabel: 'Hold to Lock Base',
@@ -220,10 +256,26 @@ export const TOWER_BUILD_STEPS: Record<BuildStepId, StepDefinition> = {
       '10-12': 'Dual flange locking aligns the vertical column concentrically over the sump riser, multiplying crop density per square meter.',
     },
   },
+  FIT_END_CAPS: {
+    id: 'FIT_END_CAPS',
+    stepNumber: 3,
+    totalSteps: 10,
+    title: 'Fit Base Collar & Top Cap',
+    instruction: 'Aim at the lower base collar and top distributor cap on the tower column (hold Action or tap each end) to seal both ends.',
+    actionLabel: 'Hold to Fit Cap',
+    holdMode: true,
+    targetZone: 'tower_workbench',
+    scienceNote: 'Fitting the base mounting collar and top distributor cap encloses the upright shaft and guides top-down irrigation flow.',
+    gradeNotes: {
+      '4-6': 'Snap on the bottom ring collar and top water cap so water rains cleanly inside the tower!',
+      '7-9': 'The base collar seals the column onto the sump lid while the top distributor cap channels poured water evenly.',
+      '10-12': 'Sealing both column ends prevents splash loss and establishes controlled downward trickle irrigation.',
+    },
+  },
   GET_DRILL: {
     id: 'GET_DRILL',
-    stepNumber: 3,
-    totalSteps: 8,
+    stepNumber: 4,
+    totalSteps: 10,
     title: 'Equip Hole-Saw Drill',
     instruction: 'Walk to the Bay North-East counter to grab the Cordless Drill with a Hole-Saw bit.',
     actionLabel: 'Equip Drill',
@@ -237,8 +289,8 @@ export const TOWER_BUILD_STEPS: Record<BuildStepId, StepDefinition> = {
   },
   DRILL_PORTS: {
     id: 'DRILL_PORTS',
-    stepNumber: 4,
-    totalSteps: 8,
+    stepNumber: 5,
+    totalSteps: 10,
     title: 'Drill Side Circular Holes',
     instruction: 'At the Vertical Bay pedestal, aim your reticle at all 4 circular hole marks on either side of the tower and hold to drill.',
     actionLabel: 'Hold to Drill Side Hole',
@@ -251,13 +303,29 @@ export const TOWER_BUILD_STEPS: Record<BuildStepId, StepDefinition> = {
       '10-12': 'Offsetting radial ports along height increments minimizes shading and distributes falling trickle uniformly.',
     },
   },
+  INSERT_NET_CUPS: {
+    id: 'INSERT_NET_CUPS',
+    stepNumber: 6,
+    totalSteps: 10,
+    title: 'Insert 4 Angled Cups Individually',
+    instruction: 'Aim at each of the 4 drilled side holes one by one (hold Action or tap each port) to slot every angled cup.',
+    actionLabel: 'Insert Angled Cup',
+    holdMode: true,
+    targetZone: 'tower_workbench',
+    scienceNote: 'Slotting each small cup downward at ~36° lets it catch descending water inside the tower without spilling media.',
+    gradeNotes: {
+      '4-6': 'Push one tilted cup into each hole you drilled so your four plants have cozy pockets!',
+      '7-9': 'Each angled pocket cup locks tightly into its drilled side port before you add sponges and seeds.',
+      '10-12': 'Tilted pocket sockets create gravity-assisted catchment sleeves along the vertical wall.',
+    },
+  },
   GET_WICKS: {
     id: 'GET_WICKS',
-    stepNumber: 5,
-    totalSteps: 8,
-    title: 'Collect Angled Cups, Sponges & Seeds',
-    instruction: 'Pick up the small angled containers, porous sponges, and seeds caddy from the Bay South counter.',
-    actionLabel: 'Take Cups & Sponges',
+    stepNumber: 7,
+    totalSteps: 10,
+    title: 'Collect Sponges & Seeds',
+    instruction: 'Pick up the porous sponges and seeds caddy from the Bay South counter.',
+    actionLabel: 'Take Sponges & Seeds',
     targetZone: 'tower_supply_station',
     scienceNote: 'Porous sponges hold water and oxygen right around the seed inside each angled cup without loose soil spilling out.',
     gradeNotes: {
@@ -268,23 +336,23 @@ export const TOWER_BUILD_STEPS: Record<BuildStepId, StepDefinition> = {
   },
   THREAD_WICKS_AND_PLANT: {
     id: 'THREAD_WICKS_AND_PLANT',
-    stepNumber: 6,
-    totalSteps: 8,
-    title: 'Slot Cups, Sponges & Seeds',
-    instruction: 'At the Vertical Bay pedestal, slot the small containers into the circular holes at an angle with a sponge and seed in each.',
-    actionLabel: 'Slot Cups & Sponges',
+    stepNumber: 8,
+    totalSteps: 10,
+    title: 'Add Sponges & Plant Seeds',
+    instruction: 'At the Vertical Bay pedestal, tuck a porous sponge and seed into each of the 4 seated angled cups.',
+    actionLabel: 'Add Sponges & Seeds',
     targetZone: 'tower_workbench',
-    scienceNote: 'Slotting each small cup downward at ~38° channels internal water past the porous sponge while cradling seeds securely.',
+    scienceNote: 'Porous sponges inside tilted cups soak up internal cascading water while cradling seeds securely.',
     gradeNotes: {
-      '4-6': 'Tilting each small container at an angle stops the sponge and seed from falling out while catching water!',
-      '7-9': 'Angled side cups catch trickling droplets along their inner lip so sponges stay damp while excess drains back.',
-      '10-12': 'An angled socket geometry creates a gravity-assisted catchment cup around the sponge plug with zero soil washout.',
+      '4-6': 'Pop a sponge and seed into every angled cup you slotted so nothing washes away!',
+      '7-9': 'Sponges expand inside each angled cup to catch trickling droplets while letting excess drain back to the base.',
+      '10-12': 'Open-cell foam plugs establish capillary hydration inside the angled socket without particulate soil washout.',
     },
   },
   FILL_AT_SINK: {
     id: 'FILL_AT_SINK',
-    stepNumber: 7,
-    totalSteps: 8,
+    stepNumber: 9,
+    totalSteps: 10,
     title: 'Fill Pitcher at Kitchen Sink',
     instruction: 'Walk back into the main kitchen to the sink basin and fill the water pitcher under the gooseneck faucet.',
     actionLabel: 'Turn On Tap & Fill',
@@ -298,8 +366,8 @@ export const TOWER_BUILD_STEPS: Record<BuildStepId, StepDefinition> = {
   },
   POUR_AND_GROW: {
     id: 'POUR_AND_GROW',
-    stepNumber: 8,
-    totalSteps: 8,
+    stepNumber: 10,
+    totalSteps: 10,
     title: 'Irrigate Tower & Soak Sponges',
     instruction: 'Return to the Vertical Bay pedestal and pour water into the tower distributor cap to soak the sponges and fill the base.',
     actionLabel: 'Irrigate & Sprout Tower',
@@ -313,8 +381,8 @@ export const TOWER_BUILD_STEPS: Record<BuildStepId, StepDefinition> = {
   },
   COMPLETE: {
     id: 'COMPLETE',
-    stepNumber: 8,
-    totalSteps: 8,
+    stepNumber: 10,
+    totalSteps: 10,
     title: 'Tower Ready · Walk to Garden',
     instruction: 'Your vertical tower is sprouting! Walk through South Door 2 into the Garden Yard to place it on one of your 3 vertical bays!',
     actionLabel: 'Walk Through Door',

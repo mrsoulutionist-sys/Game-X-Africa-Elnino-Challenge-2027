@@ -227,6 +227,9 @@ export function buildVerticalTowerRig(
   towerAssemblyGroup.add(baseLidRim);
   pvcOpaqueShellParts.push(baseLidRim);
 
+  const baseCapGroup = new THREE.Group();
+  towerAssemblyGroup.add(baseCapGroup);
+
   // Central Mounting Collar Flange on Reservoir Deck
   const baseMountCollar = new THREE.Mesh(
     new THREE.CylinderGeometry(0.118, 0.128, 0.04, 24),
@@ -234,14 +237,14 @@ export function buildVerticalTowerRig(
   );
   baseMountCollar.position.set(0, DECK_TOP_Y + 0.02, 0);
   baseMountCollar.castShadow = true;
-  towerAssemblyGroup.add(baseMountCollar);
+  baseCapGroup.add(baseMountCollar);
   pvcOpaqueShellParts.push(baseMountCollar);
 
   // Two brass locking clamps seated on the base collar
   [-0.14, 0.14].forEach((cx) => {
     const clamp = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.02, 0.046), mats.brassMat);
     clamp.position.set(cx, DECK_TOP_Y + 0.012, 0);
-    towerAssemblyGroup.add(clamp);
+    baseCapGroup.add(clamp);
   });
 
   // Internal Reservoir Water Volume + Submersible Pump + Central Riser Pipe (Cutaway X-Ray)
@@ -329,13 +332,16 @@ export function buildVerticalTowerRig(
   });
 
   // Top Distributor Cap & Funnel Port
+  const topCapGroup = new THREE.Group();
+  towerAssemblyGroup.add(topCapGroup);
+
   const topCap = new THREE.Mesh(
     new THREE.CylinderGeometry(TOWER_RADIUS + 0.009, TOWER_RADIUS + 0.009, 0.026, 26),
     mats.pvcMat
   );
   topCap.position.set(0, DECK_TOP_Y + TOWER_HEIGHT + 0.013, 0);
   topCap.castShadow = true;
-  towerAssemblyGroup.add(topCap);
+  topCapGroup.add(topCap);
   pvcOpaqueShellParts.push(topCap);
 
   const topFunnel = new THREE.Mesh(
@@ -344,14 +350,50 @@ export function buildVerticalTowerRig(
   );
   topFunnel.position.set(0, DECK_TOP_Y + TOWER_HEIGHT + 0.05, 0);
   topFunnel.castShadow = true;
-  towerAssemblyGroup.add(topFunnel);
+  topCapGroup.add(topFunnel);
 
   const topFunnelHole = new THREE.Mesh(
     new THREE.CylinderGeometry(0.034, 0.034, 0.015, 16),
     mats.darkMetalMat
   );
   topFunnelHole.position.set(0, DECK_TOP_Y + TOWER_HEIGHT + 0.028, 0);
-  towerAssemblyGroup.add(topFunnelHole);
+  topCapGroup.add(topFunnelHole);
+
+  // Tower End-Cap Targets (0 = Base Collar, 1 = Top Distributor Cap)
+  const capTargetGroups: THREE.Group[] = [];
+  const capHitMeshes: THREE.Mesh[] = [];
+  const capRingMats: THREE.MeshBasicMaterial[] = [];
+
+  [
+    { y: DECK_TOP_Y + 0.022, r: 0.128 },
+    { y: DECK_TOP_Y + TOWER_HEIGHT + 0.018, r: TOWER_RADIUS + 0.014 },
+  ].forEach((spec, idx) => {
+    const cg = new THREE.Group();
+    cg.position.set(0, spec.y, 0);
+
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+    });
+    disposableMats.push(ringMat);
+    capRingMats.push(ringMat);
+
+    const capRing = new THREE.Mesh(new THREE.TorusGeometry(spec.r, 0.006, 10, 28), ringMat);
+    capRing.rotation.x = Math.PI * 0.5;
+    cg.add(capRing);
+
+    const hitSphere = new THREE.Mesh(new THREE.SphereGeometry(0.145, 10, 8), hitboxMat);
+    hitSphere.position.set(0, 0.01, spec.r * 0.65);
+    hitSphere.userData.targetKind = 'cap_tower';
+    hitSphere.userData.targetIndex = idx;
+    cg.add(hitSphere);
+    capHitMeshes.push(hitSphere);
+
+    towerAssemblyGroup.add(cg);
+    capTargetGroups.push(cg);
+  });
 
   // --------------------------------------------------------------------------
   // 3. Staggered Circular Holes on Either Side + Horizontal Drill Bullseyes (Step 4)
@@ -373,6 +415,11 @@ export function buildVerticalTowerRig(
 
   const plantSprouts: THREE.Group[] = [];
   const moistureRings: THREE.Mesh[] = [];
+  const individualCupGroups: THREE.Group[] = [];
+  const individualMediaGroups: THREE.Group[] = [];
+  const cupTargetGroups: THREE.Group[] = [];
+  const cupHitMeshes: THREE.Mesh[] = [];
+  const cupBullseyeMats: THREE.MeshBasicMaterial[] = [];
 
   const leafGeom = new THREE.SphereGeometry(0.034, 10, 8);
   leafGeom.scale(1.18, 0.25, 1.48);
@@ -439,6 +486,37 @@ export function buildVerticalTowerRig(
     portsGroup.add(dg);
     drillTargetGroups.push(dg);
 
+    // Individual Angled Cup Insertion Bullseye Target
+    const cg = new THREE.Group();
+    cg.position.set(port.nx * (TOWER_RADIUS + 0.008), port.y, port.nz * (TOWER_RADIUS + 0.008));
+    cg.rotation.y = port.yaw;
+
+    const cMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+    });
+    disposableMats.push(cMat);
+    cupBullseyeMats.push(cMat);
+
+    const cupOuter = new THREE.Mesh(new THREE.RingGeometry(0.03, 0.044, 24), cMat);
+    cg.add(cupOuter);
+
+    const cupDot = new THREE.Mesh(new THREE.CircleGeometry(0.011, 14), cMat);
+    cupDot.position.z = 0.001;
+    cg.add(cupDot);
+
+    const cupHit = new THREE.Mesh(new THREE.SphereGeometry(0.115, 10, 8), hitboxMat);
+    cupHit.position.z = 0.035;
+    cupHit.userData.targetKind = 'cup_tower';
+    cupHit.userData.targetIndex = idx;
+    cg.add(cupHit);
+    cupHitMeshes.push(cupHit);
+
+    towerAssemblyGroup.add(cg);
+    cupTargetGroups.push(cg);
+
     // Small Angled Cup Container + Sponge + Seed + Sprouting Greens slotted into hole
     const podAnchor = new THREE.Group();
     podAnchor.position.set(surfaceX, port.y, surfaceZ);
@@ -451,19 +529,24 @@ export function buildVerticalTowerRig(
     angledCupPivot.rotation.x = 0.62;
     podAnchor.add(angledCupPivot);
 
+    const cupGroup = new THREE.Group();
+    cupGroup.visible = false;
+    angledCupPivot.add(cupGroup);
+    individualCupGroups.push(cupGroup);
+
     const cupBody = new THREE.Mesh(
       new THREE.CylinderGeometry(0.041, 0.025, 0.072, 18, 1, true),
       cupWallMat
     );
     cupBody.castShadow = true;
-    angledCupPivot.add(cupBody);
+    cupGroup.add(cupBody);
 
     const cupBase = new THREE.Mesh(
       new THREE.CylinderGeometry(0.025, 0.024, 0.008, 16),
       mats.pvcMat
     );
     cupBase.position.y = -0.034;
-    angledCupPivot.add(cupBase);
+    cupGroup.add(cupBase);
 
     const cupRim = new THREE.Mesh(
       new THREE.TorusGeometry(0.041, 0.0045, 8, 20),
@@ -471,7 +554,13 @@ export function buildVerticalTowerRig(
     );
     cupRim.rotation.x = Math.PI * 0.5;
     cupRim.position.y = 0.036;
-    angledCupPivot.add(cupRim);
+    cupGroup.add(cupRim);
+
+    // Media group (porous sponge, seeds, moisture ring, sprout)
+    const mediaGroup = new THREE.Group();
+    mediaGroup.visible = false;
+    angledCupPivot.add(mediaGroup);
+    individualMediaGroups.push(mediaGroup);
 
     // Porous Sponge Plug inside angled cup
     const spongeMat = new THREE.MeshStandardMaterial({
@@ -487,7 +576,7 @@ export function buildVerticalTowerRig(
       spongeMat
     );
     spongePlug.position.y = 0.017;
-    angledCupPivot.add(spongePlug);
+    mediaGroup.add(spongePlug);
 
     // Subtle dark center seed slit across top of sponge
     const spongeSlit = new THREE.Mesh(
@@ -495,16 +584,16 @@ export function buildVerticalTowerRig(
       mats.darkMetalMat
     );
     spongeSlit.position.y = 0.041;
-    angledCupPivot.add(spongeSlit);
+    mediaGroup.add(spongeSlit);
 
     // Golden seeds nestled in sponge slit
     const seedA = new THREE.Mesh(new THREE.SphereGeometry(0.0052, 8, 6), mats.seedMat);
     seedA.position.set(-0.006, 0.043, 0.002);
-    angledCupPivot.add(seedA);
+    mediaGroup.add(seedA);
 
     const seedB = new THREE.Mesh(new THREE.SphereGeometry(0.0048, 8, 6), mats.seedMat);
     seedB.position.set(0.006, 0.043, -0.002);
-    angledCupPivot.add(seedB);
+    mediaGroup.add(seedB);
 
     // Subtle water sheen ring around hydrated sponge
     const moistRingMat = new THREE.MeshBasicMaterial({
@@ -518,7 +607,7 @@ export function buildVerticalTowerRig(
     moistRing.rotation.x = -Math.PI * 0.5;
     moistRing.position.y = 0.042;
     moistRing.visible = false;
-    angledCupPivot.add(moistRing);
+    mediaGroup.add(moistRing);
     moistureRings.push(moistRing);
 
     // Lush angled basil/lettuce greens growing outward and upward out of the angled sponge
@@ -547,7 +636,7 @@ export function buildVerticalTowerRig(
       sprout.add(leafPivot);
     }
 
-    angledCupPivot.add(sprout);
+    mediaGroup.add(sprout);
     plantSprouts.push(sprout);
   });
 
@@ -629,8 +718,12 @@ export function buildVerticalTowerRig(
 
   const lockProgress = [0, 0];
   const lockDone = [false, false];
+  const capProgress = [0, 0];
+  const capDone = [false, false];
   const drillProgress = [0, 0, 0, 0];
   const portDone = [false, false, false, false];
+  const cupProgress = [0, 0, 0, 0];
+  const cupDone = [false, false, false, false];
 
   const applyCutaway = (enabled: boolean) => {
     cutawayEnabled = enabled;
@@ -646,10 +739,14 @@ export function buildVerticalTowerRig(
     applyCutaway(cutawayMode);
 
     const isBaseLockStep = step === 'CUT_AND_ASSEMBLE_PVC';
+    const isCapStep = step === 'FIT_END_CAPS';
     const isDrillStep = step === 'DRILL_PORTS';
+    const isCupStep = step === 'INSERT_NET_CUPS';
     const hasTowerOnBase = step !== 'GET_SAW' && step !== 'CUT_AND_ASSEMBLE_PVC';
-    const allPortsDone = hasTowerOnBase && step !== 'GET_DRILL' && step !== 'DRILL_PORTS';
-    const hasCupsAndSponges = step === 'FILL_AT_SINK' || step === 'POUR_AND_GROW' || step === 'COMPLETE';
+    const allCapsDone = hasTowerOnBase && !isCapStep;
+    const allPortsDone = allCapsDone && step !== 'GET_DRILL' && step !== 'DRILL_PORTS';
+    const allCupsDone = allPortsDone && !isCupStep;
+    const hasSpongesAndMedia = step === 'FILL_AT_SINK' || step === 'POUR_AND_GROW' || step === 'COMPLETE';
     const hasWaterAndPlants = step === 'COMPLETE';
 
     if (step === 'GET_SAW') {
@@ -657,11 +754,25 @@ export function buildVerticalTowerRig(
       lockProgress[1] = 0;
       lockDone[0] = false;
       lockDone[1] = false;
+      lockLatchMeshes.forEach((l) => (l.visible = false));
+    }
+    if (!hasTowerOnBase) {
+      capProgress[0] = 0;
+      capProgress[1] = 0;
+      capDone[0] = false;
+      capDone[1] = false;
+    }
+    if (!allCapsDone) {
       for (let i = 0; i < 4; i++) {
         drillProgress[i] = 0;
         portDone[i] = false;
       }
-      lockLatchMeshes.forEach((l) => (l.visible = false));
+    }
+    if (!allPortsDone) {
+      for (let i = 0; i < 4; i++) {
+        cupProgress[i] = 0;
+        cupDone[i] = false;
+      }
     }
 
     rawStockGroup.visible = !hasTowerOnBase;
@@ -671,7 +782,13 @@ export function buildVerticalTowerRig(
     });
 
     towerAssemblyGroup.visible = hasTowerOnBase;
-    portsGroup.visible = hasTowerOnBase && step !== 'GET_DRILL';
+    baseCapGroup.visible = allCapsDone || (isCapStep && capDone[0]);
+    topCapGroup.visible = allCapsDone || (isCapStep && capDone[1]);
+    capTargetGroups.forEach((cg, i) => {
+      cg.visible = isCapStep && !capDone[i];
+    });
+
+    portsGroup.visible = allCapsDone && step !== 'GET_DRILL';
     individualHoleMeshes.forEach((hm, i) => {
       hm.visible = allPortsDone || (isDrillStep && portDone[i]);
     });
@@ -679,7 +796,16 @@ export function buildVerticalTowerRig(
       dg.visible = isDrillStep && !portDone[i];
     });
 
-    plantingGroup.visible = hasCupsAndSponges;
+    plantingGroup.visible = allPortsDone;
+    individualCupGroups.forEach((cg, i) => {
+      cg.visible = allCupsDone || (isCupStep && cupDone[i]);
+    });
+    individualMediaGroups.forEach((mg) => {
+      mg.visible = hasSpongesAndMedia;
+    });
+    cupTargetGroups.forEach((tg, i) => {
+      tg.visible = isCupStep && !cupDone[i];
+    });
 
     animClampTool.visible = false;
     drillAimPivot.visible = false;
@@ -713,10 +839,46 @@ export function buildVerticalTowerRig(
     if (currentStep === 'CUT_AND_ASSEMBLE_PVC') {
       return lockHitMeshes.filter((_, i) => !lockDone[i]);
     }
+    if (currentStep === 'FIT_END_CAPS') {
+      return capHitMeshes.filter((_, i) => !capDone[i]);
+    }
     if (currentStep === 'DRILL_PORTS') {
       return drillHitMeshes.filter((_, i) => !portDone[i]);
     }
+    if (currentStep === 'INSERT_NET_CUPS') {
+      return cupHitMeshes.filter((_, i) => !cupDone[i]);
+    }
     return [];
+  };
+
+  const snapTarget = (targetIndex: number): boolean => {
+    if (currentStep === 'FIT_END_CAPS') {
+      if (targetIndex < 0 || targetIndex >= capDone.length || capDone[targetIndex]) {
+        return false;
+      }
+      capProgress[targetIndex] = 1;
+      capDone[targetIndex] = true;
+      if (targetIndex === 0) {
+        baseCapGroup.visible = true;
+      } else {
+        topCapGroup.visible = true;
+      }
+      capTargetGroups[targetIndex].visible = false;
+      workshopAudio.playSnapComplete();
+      return true;
+    }
+    if (currentStep === 'INSERT_NET_CUPS') {
+      if (targetIndex < 0 || targetIndex >= cupDone.length || cupDone[targetIndex]) {
+        return false;
+      }
+      cupProgress[targetIndex] = 1;
+      cupDone[targetIndex] = true;
+      individualCupGroups[targetIndex].visible = true;
+      cupTargetGroups[targetIndex].visible = false;
+      workshopAudio.playSnapComplete();
+      return true;
+    }
+    return false;
   };
 
   const stepManualTool = (
@@ -763,6 +925,35 @@ export function buildVerticalTowerRig(
         subProgress: activeIdx !== null ? lockProgress[activeIdx] : 0,
         completedCount,
         totalCount: lockDone.length,
+      };
+    }
+
+    if (currentStep === 'FIT_END_CAPS') {
+      capRingMats.forEach((mat, i) => {
+        if (alignedIndex === i && !capDone[i]) {
+          mat.color.setHex(0x34d399);
+          mat.opacity = 1.0;
+        } else {
+          mat.color.setHex(0xfbbf24);
+          mat.opacity = 0.75 + Math.sin(time * 4.2 + i) * 0.2;
+        }
+      });
+
+      const activeIdx = alignedIndex !== null && !capDone[alignedIndex] ? alignedIndex : null;
+      if (activeIdx !== null && isHolding) {
+        workshopAudio.playSawStroke();
+        capProgress[activeIdx] = Math.min(1, capProgress[activeIdx] + dt / 0.42);
+        if (capProgress[activeIdx] >= 1) {
+          snapTarget(activeIdx);
+        }
+      }
+
+      const completedCount = capDone.filter(Boolean).length;
+      return {
+        stepDone: completedCount === capDone.length,
+        subProgress: activeIdx !== null ? capProgress[activeIdx] : 0,
+        completedCount,
+        totalCount: capDone.length,
       };
     }
 
@@ -821,6 +1012,34 @@ export function buildVerticalTowerRig(
         subProgress: activeIdx !== null ? drillProgress[activeIdx] : 0,
         completedCount,
         totalCount: portDone.length,
+      };
+    }
+
+    if (currentStep === 'INSERT_NET_CUPS') {
+      cupBullseyeMats.forEach((mat, i) => {
+        if (alignedIndex === i && !cupDone[i]) {
+          mat.color.setHex(0x34d399);
+          mat.opacity = 1.0;
+        } else {
+          mat.color.setHex(0xfbbf24);
+          mat.opacity = 0.75 + Math.sin(time * 4.5 + i) * 0.2;
+        }
+      });
+
+      const activeIdx = alignedIndex !== null && !cupDone[alignedIndex] ? alignedIndex : null;
+      if (activeIdx !== null && isHolding) {
+        cupProgress[activeIdx] = Math.min(1, cupProgress[activeIdx] + dt / 0.32);
+        if (cupProgress[activeIdx] >= 1) {
+          snapTarget(activeIdx);
+        }
+      }
+
+      const completedCount = cupDone.filter(Boolean).length;
+      return {
+        stepDone: completedCount === cupDone.length,
+        subProgress: activeIdx !== null ? cupProgress[activeIdx] : 0,
+        completedCount,
+        totalCount: cupDone.length,
       };
     }
 
@@ -924,6 +1143,7 @@ export function buildVerticalTowerRig(
     startActionAnim,
     getRaycastTargets,
     stepManualTool,
+    snapTarget,
     update,
     dispose,
   };

@@ -805,6 +805,11 @@ export const GardenRackPanel: React.FC<GardenRackPanelProps> = ({
                             {crop.heatResilient ? 'El Niño Heat-Hardy' : 'Shade Cloth Recommended'}
                           </span>
                         </div>
+                        {pod.structureType === 'horizontal' && (
+                          <div className="pt-1.5 border-t border-slate-800/70 text-[11px] text-sky-200/90">
+                            Capillary Wick: White cotton cord draws water passively from the PVC reservoir up to each net cup (zero pumps).
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -1308,7 +1313,7 @@ export const GardenRackPanel: React.FC<GardenRackPanelProps> = ({
                 return (
                   <div
                     key={idx}
-                    className={`rounded-xl border p-3.5 ${
+                    className={`group rounded-xl border p-3.5 ${
                       builtInfo
                         ? 'bg-slate-900 border-slate-800'
                         : 'bg-slate-900/55 border-amber-500/35'
@@ -1517,6 +1522,15 @@ export const GardenRackPanel: React.FC<GardenRackPanelProps> = ({
                       </div>
                     )}
 
+                    {tier.pipeInstalled && (
+                      <div className="mt-1.5 hidden group-hover:flex items-center gap-1.5 text-[11px] text-sky-200/90">
+                        <Droplets className="w-3 h-3 text-sky-400 shrink-0" />
+                        <span>
+                          Capillary Wick: Draws water passively from the PVC reservoir up to each net cup.
+                        </span>
+                      </div>
+                    )}
+
                     {/* Expandable Real-Time Crop Progress Dropdown */}
                     {tier.pipeInstalled && crop && isExpanded && (
                       <div className="mt-3 pt-3 border-t border-slate-800/90 rounded-lg bg-slate-950/70 p-3 text-xs space-y-2">
@@ -1570,6 +1584,9 @@ export const GardenRackPanel: React.FC<GardenRackPanelProps> = ({
                           <span className="text-emerald-400/90">
                             {crop.heatResilient ? 'El Niño Heat-Hardy' : 'Shade Cloth Recommended'}
                           </span>
+                        </div>
+                        <div className="pt-1.5 border-t border-slate-800/70 text-[11px] text-sky-200/90">
+                          Capillary Wick: White cotton cord draws water passively from the PVC reservoir up to each net cup (zero pumps).
                         </div>
                       </div>
                     )}

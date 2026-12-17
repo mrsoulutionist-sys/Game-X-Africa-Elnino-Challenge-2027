@@ -340,12 +340,57 @@ const ALERT_TYPE_CYCLE: BioAlertType[] = [
   'fungal_spot',
 ];
 
+export interface BioLabCraftSession {
+  recipeType: BioAlertType;
+  collectedIngredients: BioIngredientId[];
+  targetPodIndex: 0 | 1 | 2 | null;
+}
+
+export const SHELF_RACK_LABELS: Record<'botanical' | 'liquid' | 'shield', string> = {
+  botanical: 'Rack 1 (West · Botanical Actives)',
+  liquid: 'Rack 2 (North · Carriers & Surfactants)',
+  shield: 'Rack 3 (East · Moisture Shields)',
+};
+
+export function getNextRequiredIngredient(
+  session: BioLabCraftSession
+): BioIngredientId | null {
+  const recipe = BIO_RECIPES[session.recipeType];
+  if (!recipe) return null;
+  const collected = new Set(session.collectedIngredients);
+  return recipe.ingredients.find((id) => !collected.has(id)) ?? null;
+}
+
+export function isCraftSessionReadyToMix(session: BioLabCraftSession): boolean {
+  const recipe = BIO_RECIPES[session.recipeType];
+  if (!recipe) return false;
+  const collected = new Set(session.collectedIngredients);
+  return recipe.ingredients.every((id) => collected.has(id));
+}
+
+export function getRecommendedBioAlertForWeather(
+  weatherMode: WeatherMode,
+  seedIdx = 0
+): BioAlertType {
+  if (weatherMode === 'heatwave' || weatherMode === 'elnino_watch') {
+    return 'el_nino_heat';
+  }
+  if (weatherMode === 'rain_storm') {
+    return 'fungal_spot';
+  }
+  if (weatherMode === 'windy') {
+    return seedIdx % 2 === 0 ? 'pest_chewing' : 'low_potassium';
+  }
+  return ALERT_TYPE_CYCLE[seedIdx % ALERT_TYPE_CYCLE.length];
+}
+
 export function pickNextAlertForPods(
   pods: GardenPodSlot[],
   weatherMode: WeatherMode,
   nowMs: number,
   isTestAlert: boolean,
-  preferredSeedIdx = 0
+  preferredSeedIdx = 0,
+  forcedAlertType?: BioAlertType
 ): { updatedPods: GardenPodSlot[]; triggeredPodIndex: 0 | 1 | 2 | null; alert: GardenPodAlert | null } {
   // Prefer a planted pod with no active alert, then any occupied pod with no active alert
   const candidatePods = pods.filter((p) => p.structureType !== null && !p.activeAlert);
@@ -356,12 +401,11 @@ export function pickNextAlertForPods(
     return { updatedPods: pods, triggeredPodIndex: null, alert: null };
   }
 
-  let alertType: BioAlertType;
-  if (weatherMode === 'heatwave' || weatherMode === 'elnino_watch') {
-    alertType = preferredSeedIdx % 2 === 0 ? 'el_nino_heat' : ALERT_TYPE_CYCLE[preferredSeedIdx % ALERT_TYPE_CYCLE.length];
-  } else {
-    alertType = ALERT_TYPE_CYCLE[preferredSeedIdx % ALERT_TYPE_CYCLE.length];
-  }
+  const alertType: BioAlertType =
+    forcedAlertType ??
+    (isTestAlert
+      ? ALERT_TYPE_CYCLE[preferredSeedIdx % ALERT_TYPE_CYCLE.length]
+      : getRecommendedBioAlertForWeather(weatherMode, preferredSeedIdx));
 
   const recipe = BIO_RECIPES[alertType];
   const crop = getCropById(targetPod.cropId);

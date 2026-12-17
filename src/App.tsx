@@ -1,4 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Beaker,
+  CheckCircle2,
+  CloudLightning,
+  Flame,
+  FlaskConical,
+  Sparkles,
+  Sun,
+  Trash2,
+  Wind,
+  X,
+} from 'lucide-react';
 import { AdminDocumentsModal } from './components/AdminDocumentsModal';
 import { AdminPortal } from './components/AdminPortal';
 import { BioLabModal } from './components/BioLabModal';
@@ -72,6 +85,8 @@ import {
 } from './firebase/storeService';
 import { workshopAudio } from './workshop/audio';
 import {
+  BIO_RECIPES,
+  SHELF_RACK_LABELS,
   STRUCTURE_LABELS,
   applyRemedyToModuleProtection,
   applyRemedyToPod,
@@ -82,12 +97,17 @@ import {
   createEmptyGardenPod,
   gardenPodToTierState,
   getCrisisWindowStatus,
+  getIngredientById,
+  getNextRequiredIngredient,
+  getRecommendedBioAlertForWeather,
+  isCraftSessionReadyToMix,
   isWithinCrisisWindow,
   loadBioLabLocalState,
   pickNextAlertForPods,
   saveBioLabLocalState,
   type BioAlertType,
   type BioIngredientId,
+  type BioLabCraftSession,
   type BioLabLocalState,
   type GardenPodSlot,
   type PodStructureType,
@@ -99,6 +119,8 @@ import {
   type Door3ProgressState,
 } from './workshop/compostData';
 import {
+  WEATHER_FORECASTS,
+  WEATHER_MODE_ORDER,
   computeTierLiveMetrics,
   getCropById,
   type CropId,
@@ -177,6 +199,12 @@ const INITIAL_HUD_STATE: WorkshopHudState = {
   compostTarget: null,
   solarTarget: null,
   bioLabTarget: null,
+  bioLabIngredientId: null,
+  bioLabCraftSession: {
+    recipeType: 'pest_chewing',
+    collectedIngredients: [],
+    targetPodIndex: null,
+  },
   rackBuildSession: null,
   rackSubActionLabel: 'Build Rack',
   verticalRackBuildSession: null,
@@ -184,6 +212,20 @@ const INITIAL_HUD_STATE: WorkshopHudState = {
 };
 
 const DEFAULT_BIOLAB_STATE: BioLabLocalState = createDefaultBioLabLocalState();
+
+const DEFAULT_BIOLAB_CRAFT_SESSION: BioLabCraftSession = {
+  recipeType: 'pest_chewing',
+  collectedIngredients: [],
+  targetPodIndex: null,
+};
+
+interface WeatherAlertBannerState {
+  id: number;
+  mode: WeatherMode;
+  title: string;
+  body: string;
+  bioAlertType: BioAlertType | null;
+}
 
 function toResilienceState(profile: FarmerProfile): GardenResilienceState {
   return {
@@ -340,13 +382,24 @@ export function App() {
   const harvestInFlightPodsRef = useRef<Set<0 | 1 | 2>>(new Set());
   const solarActionHandlerRef = useRef<(target: SolarTargetKind) => void>(() => {});
   const deployVerticalTowerRef = useRef<(slotIndex: VerticalRackSlotIndex) => void>(() => {});
+  const bioIngredientPickHandlerRef = useRef<(ingredientId: BioIngredientId) => void>(() => {});
+  const bioMixBenchHandlerRef = useRef<() => void>(() => {});
   const [bioLabState, setBioLabState] = useState<BioLabLocalState>(DEFAULT_BIOLAB_STATE);
   const bioLabStateRef = useRef<BioLabLocalState>(DEFAULT_BIOLAB_STATE);
+  const [bioLabCraftSession, setBioLabCraftSession] = useState<BioLabCraftSession>(
+    DEFAULT_BIOLAB_CRAFT_SESSION
+  );
+  const bioLabCraftSessionRef = useRef<BioLabCraftSession>(DEFAULT_BIOLAB_CRAFT_SESSION);
   const [bioLabOpen, setBioLabOpen] = useState(false);
+  const [autoWeatherEnabled, setAutoWeatherEnabled] = useState(true);
+  const [weatherAlertBanner, setWeatherAlertBanner] = useState<WeatherAlertBannerState | null>(
+    null
+  );
   const setBioLabHudOverride = useCallback((_msg: string | null) => {}, []);
   const autoTransferInFlightRef = useRef(false);
   const kitchenHorizontalTargetRef = useRef<'pod' | 'horizontal_rack'>('horizontal_rack');
   const testAlertCycleRef = useRef(0);
+  const weatherCycleIdxRef = useRef(0);
   const transferCompletedKitchenBuildRef = useRef<(opt?: KitchenBuildOption) => void>(() => {});
   const [pwaPromptDismissed, setPwaPromptDismissed] = useState<boolean>(() =>
     loadInstallBannerDismissed()
@@ -445,6 +498,23 @@ export function App() {
     []
   );
 
+  const updateBioCraftSession = useCallback(
+    (updater: (prev: BioLabCraftSession) => BioLabCraftSession) => {
+      const prev = bioLabCraftSessionRef.current;
+      const next = updater(prev);
+      if (next === prev) return;
+      bioLabCraftSessionRef.current = next;
+      setBioLabCraftSession(next);
+      sceneRef.current?.syncBioLabState(
+        bioLabStateRef.current.pods,
+        bioLabStateRef.current.craftedRemedy,
+        bioLabStateRef.current.unlockedRemedies,
+        next
+      );
+    },
+    []
+  );
+
   const updateBioLabState = useCallback(
     (updater: (prev: BioLabLocalState) => BioLabLocalState) => {
       const prev = bioLabStateRef.current;
@@ -456,7 +526,12 @@ export function App() {
       if (key) {
         saveBioLabLocalState(key, next);
       }
-      sceneRef.current?.syncBioLabState(next.pods, next.craftedRemedy, next.unlockedRemedies);
+      sceneRef.current?.syncBioLabState(
+        next.pods,
+        next.craftedRemedy,
+        next.unlockedRemedies,
+        bioLabCraftSessionRef.current
+      );
     },
     []
   );
@@ -489,7 +564,8 @@ export function App() {
           sceneRef.current?.syncBioLabState(
             nextBio.pods,
             nextBio.craftedRemedy,
-            nextBio.unlockedRemedies
+            nextBio.unlockedRemedies,
+            bioLabCraftSessionRef.current
           );
           sceneRef.current?.clearCompletedPipeSilently();
           persistProfileUpdate((prev) => {
@@ -703,6 +779,48 @@ export function App() {
         if (zone === 'solar') {
           const stepNum = profileRef.current?.solar.step ?? 1;
           workshopVoiceover.speakSolarStep(stepNum);
+        } else if (zone === 'biolab') {
+          const alertPod = bioLabStateRef.current.pods.find((p) => p.activeAlert !== null) ?? null;
+          const weatherMode = profileRef.current?.weatherMode ?? 'normal';
+          let activeSess = bioLabCraftSessionRef.current;
+          if (activeSess.collectedIngredients.length === 0) {
+            const targetRecipe: BioAlertType = alertPod?.activeAlert
+              ? alertPod.activeAlert.alertType
+              : weatherMode !== 'normal'
+                ? getRecommendedBioAlertForWeather(weatherMode)
+                : activeSess.recipeType;
+            const nextTargetPod = alertPod ? alertPod.podIndex : activeSess.targetPodIndex;
+            if (
+              targetRecipe !== activeSess.recipeType ||
+              nextTargetPod !== activeSess.targetPodIndex
+            ) {
+              activeSess = {
+                recipeType: targetRecipe,
+                collectedIngredients: [],
+                targetPodIndex: nextTargetPod,
+              };
+              bioLabCraftSessionRef.current = activeSess;
+              setBioLabCraftSession(activeSess);
+              sceneRef.current?.syncBioLabState(
+                bioLabStateRef.current.pods,
+                bioLabStateRef.current.craftedRemedy,
+                bioLabStateRef.current.unlockedRemedies,
+                activeSess
+              );
+            }
+          }
+          const recipe = BIO_RECIPES[activeSess.recipeType];
+          const nextReq = getNextRequiredIngredient(activeSess);
+          if (nextReq) {
+            const nextIng = getIngredientById(nextReq);
+            workshopVoiceover.speakCustom(
+              `Welcome to Door 5 Bio Lab! Let's craft ${recipe.remedyName} for ${recipe.alertTitle}. Step 1: Follow the gold glowing orb on ${SHELF_RACK_LABELS[nextIng.shelf]} and tap or press E on ${nextIng.name}!`
+            );
+          } else {
+            workshopVoiceover.speakCustom(
+              `All ingredients for ${recipe.remedyName} are staged on your Mixing Bench! Walk to the Central Mixing Bench to mix and craft.`
+            );
+          }
         }
       },
       onOpenRackManager: (initialTab?: 'pods' | 'horizontal' | 'vertical') => {
@@ -858,6 +976,12 @@ export function App() {
         workshopAudio.playPickup();
         setBioLabOpen(true);
       },
+      onBioIngredientPicked: (ingredientId: BioIngredientId) => {
+        bioIngredientPickHandlerRef.current(ingredientId);
+      },
+      onBioMixAtBench: () => {
+        bioMixBenchHandlerRef.current();
+      },
       onDoor3Update: (updater, bonusLitres = 0, narration?: string) => {
         const prevProfile = profileRef.current;
         const nextDoor3Preview = prevProfile ? updater(prevProfile.door3) : null;
@@ -994,10 +1118,21 @@ export function App() {
             buildOpt,
             spawnProfile.verticalRacks
           );
+          const restoreAlertPod = loadedBio.pods.find((p) => p.activeAlert !== null) ?? null;
+          const restoreCraftSession: BioLabCraftSession = {
+            recipeType: restoreAlertPod?.activeAlert
+              ? restoreAlertPod.activeAlert.alertType
+              : getRecommendedBioAlertForWeather(spawnProfile.weatherMode),
+            collectedIngredients: [],
+            targetPodIndex: restoreAlertPod ? restoreAlertPod.podIndex : null,
+          };
+          bioLabCraftSessionRef.current = restoreCraftSession;
+          setBioLabCraftSession(restoreCraftSession);
           sceneRef.current?.syncBioLabState(
             loadedBio.pods,
             loadedBio.craftedRemedy,
-            loadedBio.unlockedRemedies
+            loadedBio.unlockedRemedies,
+            restoreCraftSession
           );
           if (spawnProfile.kitchenStep === 'COMPLETE') {
             transferCompletedKitchenBuildRef.current(buildOpt);
@@ -1083,6 +1218,14 @@ export function App() {
       seedIdx
     );
     if (!res.alert || res.triggeredPodIndex === null) return;
+
+    const nextCraftSess: BioLabCraftSession = {
+      recipeType: res.alert.alertType,
+      collectedIngredients: [],
+      targetPodIndex: res.triggeredPodIndex,
+    };
+    bioLabCraftSessionRef.current = nextCraftSess;
+    setBioLabCraftSession(nextCraftSess);
 
     updateBioLabState((prev) => ({
       ...prev,
@@ -1305,10 +1448,21 @@ export function App() {
         buildOpt,
         spawnProfile.verticalRacks
       );
+      const loginAlertPod = loadedBio.pods.find((p) => p.activeAlert !== null) ?? null;
+      const loginCraftSession: BioLabCraftSession = {
+        recipeType: loginAlertPod?.activeAlert
+          ? loginAlertPod.activeAlert.alertType
+          : getRecommendedBioAlertForWeather(spawnProfile.weatherMode),
+        collectedIngredients: [],
+        targetPodIndex: loginAlertPod ? loginAlertPod.podIndex : null,
+      };
+      bioLabCraftSessionRef.current = loginCraftSession;
+      setBioLabCraftSession(loginCraftSession);
       sceneRef.current?.syncBioLabState(
         loadedBio.pods,
         loadedBio.craftedRemedy,
-        loadedBio.unlockedRemedies
+        loadedBio.unlockedRemedies,
+        loginCraftSession
       );
       if (spawnProfile.kitchenStep === 'COMPLETE') {
         transferCompletedKitchenBuildRef.current(buildOpt);
@@ -1456,6 +1610,9 @@ export function App() {
     setLeaderboardOpen(false);
     bioLabStateRef.current = DEFAULT_BIOLAB_STATE;
     setBioLabState(DEFAULT_BIOLAB_STATE);
+    bioLabCraftSessionRef.current = DEFAULT_BIOLAB_CRAFT_SESSION;
+    setBioLabCraftSession(DEFAULT_BIOLAB_CRAFT_SESSION);
+    setWeatherAlertBanner(null);
     setFarmerProfile(null);
     setParentProfile(null);
     setAdminProfile(null);
@@ -2445,9 +2602,19 @@ export function App() {
     });
   }, [persistProfileUpdate]);
 
-  const handleSelectWeatherMode = useCallback(
-    (nextMode: WeatherMode) => {
+  const applyWeatherTransition = useCallback(
+    (nextMode: WeatherMode, isAutomated: boolean) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) return;
       workshopAudio.playPickup();
+      const now = Date.now();
+      const weatherMeta = WEATHER_FORECASTS[nextMode];
+      const recommendedBioAlert = getRecommendedBioAlertForWeather(
+        nextMode,
+        testAlertCycleRef.current
+      );
+      const recommendedRecipe = BIO_RECIPES[recommendedBioAlert];
+
       persistProfileUpdate((prev) => {
         const bonusLitres =
           nextMode === 'rain_storm' && prev.stormBraceInstalled && prev.jojoInstalled ? 28 : 0;
@@ -2465,54 +2632,170 @@ export function App() {
           prev.solar,
           prev.verticalRacks
         );
-
-        if (nextMode === 'rain_storm') {
-          workshopVoiceover.speakCustom(
-            prev.stormBraceInstalled
-              ? 'Rain and storm squall arrived! Your storm anchors lock the rack and your gutter diverter harvested stormwater into your JoJo tank.'
-              : 'Heavy rain and storm squall! Latch Storm Anchors and open your JoJo gutter diverter to protect the rack and catch free stormwater.'
-          );
-        } else if (nextMode === 'windy') {
-          workshopVoiceover.speakCustom(
-            prev.windbreakInstalled
-              ? 'High 55 km/h berg winds are blowing, but your woven windbreak netting shields your crops from moisture loss!'
-              : 'High berg winds incoming! Install Woven Windbreak Netting and Door 3 Mulch Collars to stop leaves from drying out.'
-          );
-        } else if (nextMode === 'elnino_watch') {
-          workshopVoiceover.speakCustom(
-            'El Niño Watch issued! Temperatures are rising to 32 degrees. Preempt the drought by building your JoJo tank and installing shade cloth now.'
-          );
-        } else if (nextMode === 'heatwave') {
-          const prepared = prev.jojoInstalled && prev.shadeClothInstalled && prev.jojoLitres >= 12;
-          workshopVoiceover.speakCustom(
-            prepared
-              ? '38°C Heatwave and Level 4 water caps just hit—but you prepared early! Your JoJo reserve, shade cloth, and wicks keep crops thriving.'
-              : '38°C Heatwave and Level 4 water caps! Notice evaporation doubled without full JoJo storage and shade cloth—preemptive engineering is key.'
-          );
-        } else {
-          workshopVoiceover.speakCustom(
-            'Calm 24-degree seasonal weather! Great time to build pipes, refresh compost, and pre-fill your JoJo reserve.'
-          );
-        }
-        if (nextMode === 'heatwave' || nextMode === 'windy' || nextMode === 'rain_storm') {
-          const alertLabel =
-            nextMode === 'heatwave'
-              ? '38°C El Niño Heatwave & water caps active!'
-              : nextMode === 'windy'
-                ? '55 km/h berg winds blowing across Garden Pods!'
-                : 'Heavy storm squall — latch Storm Anchors & JoJo diverter!';
-          void pwa.showSystemNotification({
-            title: 'Emberward · El Niño Weather Alert',
-            body: alertLabel,
-            zone: 'garden',
-            tag: 'elnino-weather',
-          });
-        }
         return nextProfile;
       });
+
+      const hasAnyAlert = bioLabStateRef.current.pods.some((p) => p.activeAlert !== null);
+      const hasOccupiedPod = bioLabStateRef.current.pods.some((p) => p.structureType !== null);
+      let triggeredPodIdx: 0 | 1 | 2 | null = null;
+      let triggeredAlertType: BioAlertType | null =
+        nextMode === 'normal' ? null : recommendedBioAlert;
+
+      if (nextMode !== 'normal' && hasOccupiedPod && !hasAnyAlert) {
+        const seedIdx = testAlertCycleRef.current++;
+        const podAlertRes = pickNextAlertForPods(
+          bioLabStateRef.current.pods,
+          nextMode,
+          now,
+          false,
+          seedIdx,
+          recommendedBioAlert
+        );
+        if (podAlertRes.alert && podAlertRes.triggeredPodIndex !== null) {
+          triggeredPodIdx = podAlertRes.triggeredPodIndex;
+          triggeredAlertType = podAlertRes.alert.alertType;
+          if (bioLabCraftSessionRef.current.collectedIngredients.length === 0) {
+            const syncedSession: BioLabCraftSession = {
+              recipeType: podAlertRes.alert.alertType,
+              collectedIngredients: [],
+              targetPodIndex: podAlertRes.triggeredPodIndex,
+            };
+            bioLabCraftSessionRef.current = syncedSession;
+            setBioLabCraftSession(syncedSession);
+          }
+          updateBioLabState((prevBio) => ({
+            ...prevBio,
+            pods: podAlertRes.updatedPods,
+            lastAutoAlertAtMs: now,
+          }));
+        }
+      } else if (
+        nextMode !== 'normal' &&
+        bioLabCraftSessionRef.current.collectedIngredients.length === 0
+      ) {
+        updateBioCraftSession((prevSess) => ({
+          ...prevSess,
+          recipeType: recommendedBioAlert,
+        }));
+      }
+
+      let bannerTitle = '';
+      let bannerBody = '';
+      let voiceLine = '';
+
+      if (nextMode === 'rain_storm') {
+        bannerTitle = `${isAutomated ? 'El Niño Weather Alert · ' : ''}Rain & Storm (${weatherMeta.tempLabel})`;
+        bannerBody = currentProfile.stormBraceInstalled
+          ? `Check 2 Garden! Storm anchors active (+28L JoJo surge). Watch for ${recommendedRecipe.alertTitle} — brew ${recommendedRecipe.remedyName} in 5 Bio Lab.`
+          : `Heavy rain & squalls! Check 2 Garden (latch Storm Anchors & JoJo diverter) and visit 5 Bio Lab to craft ${recommendedRecipe.remedyName} against ${recommendedRecipe.alertTitle}.`;
+        voiceLine = bannerBody;
+      } else if (nextMode === 'windy') {
+        bannerTitle = `${isAutomated ? 'El Niño Weather Alert · ' : ''}High Berg Winds (${weatherMeta.tempLabel})`;
+        bannerBody = currentProfile.windbreakInstalled
+          ? `55 km/h winds blowing! Windbreak netting is protecting 2 Garden. Check Pods & craft ${recommendedRecipe.remedyName} in 5 Bio Lab.`
+          : `High berg winds incoming! Check 2 Garden, deploy Windbreak Netting, and visit 5 Bio Lab to craft ${recommendedRecipe.remedyName}.`;
+        voiceLine = bannerBody;
+      } else if (nextMode === 'elnino_watch') {
+        bannerTitle = `${isAutomated ? 'El Niño Watch · ' : ''}Rising Dry Heat (${weatherMeta.tempLabel})`;
+        bannerBody = `El Niño Watch issued (32°C)! Check 2 Garden water levels and shade cloth, and prepare ${recommendedRecipe.remedyName} in 5 Bio Lab.`;
+        voiceLine = voiceLine || bannerBody;
+      } else if (nextMode === 'heatwave') {
+        const prepared =
+          currentProfile.jojoInstalled &&
+          currentProfile.shadeClothInstalled &&
+          currentProfile.jojoLitres >= 12;
+        bannerTitle = `${isAutomated ? 'El Niño Emergency · ' : ''}38°C Heatwave & Water Cap`;
+        bannerBody = prepared
+          ? `38°C Heatwave hit! Shade cloth & JoJo tank are helping 2 Garden—also brew ${recommendedRecipe.remedyName} in 5 Bio Lab to lock root moisture.`
+          : `Extreme 38°C Heatwave! Check 2 Garden right away (deploy 40% Shade Cloth & check water) and go to 5 Bio Lab to craft ${recommendedRecipe.remedyName}!`;
+        voiceLine = bannerBody;
+      } else {
+        bannerTitle = `${isAutomated ? 'Weather Update · ' : ''}Calm Normal Season (24°C)`;
+        bannerBody =
+          'Calm seasonal weather returned! Check 2 Garden, harvest mature greens, and top up your JoJo rainwater reserve.';
+        voiceLine = bannerBody;
+      }
+
+      if (triggeredPodIdx !== null) {
+        bannerBody = `Pod ${triggeredPodIdx + 1} alert: ${recommendedRecipe.alertTitle}! ${bannerBody}`;
+      }
+
+      if (isAutomated || nextMode !== 'normal') {
+        setWeatherAlertBanner({
+          id: now,
+          mode: nextMode,
+          title: bannerTitle,
+          body: bannerBody,
+          bioAlertType: triggeredAlertType,
+        });
+      } else {
+        setWeatherAlertBanner(null);
+      }
+
+      workshopVoiceover.speakCustom(voiceLine);
+
+      if (nextMode !== 'normal') {
+        void pwa.showSystemNotification({
+          title: `Emberward · ${bannerTitle}`,
+          body: bannerBody,
+          zone: triggeredPodIdx !== null ? 'biolab' : 'garden',
+          openBioLab: false,
+          tag: 'elnino-weather',
+          requireInteraction: nextMode === 'heatwave' || nextMode === 'rain_storm',
+        });
+      }
     },
-    [persistProfileUpdate, pwa.showSystemNotification]
+    [
+      persistProfileUpdate,
+      updateBioLabState,
+      updateBioCraftSession,
+      pwa.showSystemNotification,
+    ]
   );
+
+  const handleSelectWeatherMode = useCallback(
+    (nextMode: WeatherMode) => {
+      applyWeatherTransition(nextMode, false);
+    },
+    [applyWeatherTransition]
+  );
+
+  // Automated El Niño weather cycle: shifts weather dynamically and alerts student to check Garden / Bio Lab
+  useEffect(() => {
+    if (!farmerProfile || !bioLabState.safetyChecklistDone || !autoWeatherEnabled) return;
+
+    const triggerAutomatedShift = () => {
+      const current = profileRef.current;
+      if (!current) return;
+      const severeCandidates = WEATHER_MODE_ORDER.filter((m) => m !== current.weatherMode);
+      const nextIdx = weatherCycleIdxRef.current % severeCandidates.length;
+      weatherCycleIdxRef.current += 1;
+      const nextMode = severeCandidates[nextIdx] ?? 'heatwave';
+      applyWeatherTransition(nextMode, true);
+    };
+
+    const initialTimer = window.setTimeout(triggerAutomatedShift, 38000);
+    const repeatTimer = window.setInterval(triggerAutomatedShift, 75000);
+
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(repeatTimer);
+    };
+  }, [
+    farmerProfile?.farmerKey,
+    bioLabState.safetyChecklistDone,
+    autoWeatherEnabled,
+    applyWeatherTransition,
+  ]);
+
+  // Auto-fade non-blocking weather alert banner after 16 seconds
+  useEffect(() => {
+    if (!weatherAlertBanner) return;
+    const timer = window.setTimeout(() => {
+      setWeatherAlertBanner((prev) => (prev?.id === weatherAlertBanner.id ? null : prev));
+    }, 16000);
+    return () => window.clearTimeout(timer);
+  }, [weatherAlertBanner]);
 
   const handleUpdateDoor3 = useCallback(
     (
@@ -2909,11 +3192,19 @@ export function App() {
     }
 
     workshopAudio.playPickup();
+    const nextCraftSess: BioLabCraftSession = {
+      recipeType: res.alert.alertType,
+      collectedIngredients: [],
+      targetPodIndex: res.triggeredPodIndex,
+    };
+    bioLabCraftSessionRef.current = nextCraftSess;
+    setBioLabCraftSession(nextCraftSess);
+
     updateBioLabState((prev) => ({
       ...prev,
       pods: res.updatedPods,
     }));
-    const msg = `Test Alert: ${res.alert.description}`;
+    const msg = `Test Alert: ${res.alert.description} Enter 5 Bio Lab to follow the glowing ingredient orbs step by step.`;
     setBioLabHudOverride(msg);
     workshopVoiceover.speakCustom(msg);
     void triggerOsTestNotification({
@@ -2934,6 +3225,14 @@ export function App() {
       const crafted = craftBioLabRemedy(alertType, ingredients, targetPod, Date.now());
       if (!crafted) return;
       workshopAudio.playSnapComplete();
+      sceneRef.current?.triggerBioLabBrewAnimation();
+      const resetSess: BioLabCraftSession = {
+        recipeType: alertType,
+        collectedIngredients: [],
+        targetPodIndex,
+      };
+      bioLabCraftSessionRef.current = resetSess;
+      setBioLabCraftSession(resetSess);
       updateBioLabState((prev) => ({
         ...prev,
         craftedRemedy: crafted,
@@ -2945,12 +3244,166 @@ export function App() {
         crafted.targetPodIndex !== null
           ? `Pod ${crafted.targetPodIndex + 1} (${crafted.targetStructureLabel}) and all PVC & Vertical Racks`
           : 'all Garden Pods, PVC Pipes, and Vertical Towers';
-      const msg = `${crafted.remedyName} crafted and unlocked for ${targetDesc}! Walk through Door 2 Garden to apply it.`;
+      const msg = `${crafted.remedyName} mixed and unlocked for ${targetDesc}! Walk through Door 2 Garden to apply it.`;
       setBioLabHudOverride(msg);
       workshopVoiceover.speakCustom(msg);
     },
     [updateBioLabState]
   );
+
+  const handlePickBioIngredient3D = useCallback(
+    (ingredientId: BioIngredientId) => {
+      const sess = bioLabCraftSessionRef.current;
+      const recipe = BIO_RECIPES[sess.recipeType];
+      const ing = getIngredientById(ingredientId);
+
+      if (sess.collectedIngredients.includes(ingredientId)) {
+        const nextReq = getNextRequiredIngredient(sess);
+        if (nextReq) {
+          const nextIng = getIngredientById(nextReq);
+          workshopVoiceover.speakCustom(
+            `${ing.name} is already on your Mixing Bench. Follow the gold orb on ${SHELF_RACK_LABELS[nextIng.shelf]} to pick ${nextIng.name}.`
+          );
+        } else {
+          workshopVoiceover.speakCustom(
+            `All ingredients are staged! Walk to the Central Mixing Bench and mix ${recipe.remedyName}.`
+          );
+        }
+        return;
+      }
+
+      if (!recipe.ingredients.includes(ingredientId)) {
+        workshopAudio.playPickup();
+        const nextReq = getNextRequiredIngredient(sess);
+        const nextIng = nextReq ? getIngredientById(nextReq) : null;
+        workshopVoiceover.speakCustom(
+          nextIng
+            ? `${ing.name} is not needed for ${recipe.remedyName}. Follow the gold glowing orb on ${SHELF_RACK_LABELS[nextIng.shelf]} to pick ${nextIng.name}!`
+            : `${ing.name} is not part of ${recipe.remedyName}.`
+        );
+        return;
+      }
+
+      workshopAudio.playSnapComplete();
+      const nextCollected = [...sess.collectedIngredients, ingredientId];
+      const nextSession: BioLabCraftSession = {
+        ...sess,
+        collectedIngredients: nextCollected,
+      };
+      bioLabCraftSessionRef.current = nextSession;
+      setBioLabCraftSession(nextSession);
+      sceneRef.current?.syncBioLabState(
+        bioLabStateRef.current.pods,
+        bioLabStateRef.current.craftedRemedy,
+        bioLabStateRef.current.unlockedRemedies,
+        nextSession
+      );
+
+      const why = recipe.ingredientGuidance[ingredientId] ?? ing.shortDesc;
+      const nextReq = getNextRequiredIngredient(nextSession);
+      if (nextReq) {
+        const nextIng = getIngredientById(nextReq);
+        workshopVoiceover.speakCustom(
+          `${ing.name} added! ${why} Next step: follow the gold orb on ${SHELF_RACK_LABELS[nextIng.shelf]} and pick ${nextIng.name}.`
+        );
+      } else {
+        workshopVoiceover.speakCustom(
+          `${ing.name} added! ${why} All ${recipe.ingredients.length} ingredients are staged—walk to the Central Mixing Bench and tap Mix & Craft ${recipe.remedyName}!`
+        );
+      }
+    },
+    []
+  );
+
+  const handleToggleBioIngredientModal = useCallback(
+    (ingredientId: BioIngredientId) => {
+      const sess = bioLabCraftSessionRef.current;
+      if (sess.collectedIngredients.includes(ingredientId)) {
+        workshopAudio.playPickup();
+        updateBioCraftSession((prev) => ({
+          ...prev,
+          collectedIngredients: prev.collectedIngredients.filter((id) => id !== ingredientId),
+        }));
+        return;
+      }
+      const recipe = BIO_RECIPES[sess.recipeType];
+      if (recipe.ingredients.includes(ingredientId)) {
+        handlePickBioIngredient3D(ingredientId);
+        return;
+      }
+      // Allow testing wrong/extra ingredient inside the modal tray cleanly while still giving audio guidance
+      workshopAudio.playPickup();
+      const ing = getIngredientById(ingredientId);
+      updateBioCraftSession((prev) => ({
+        ...prev,
+        collectedIngredients: [...prev.collectedIngredients, ingredientId],
+      }));
+      workshopVoiceover.speakCustom(
+        `${ing.name} added to bench, though it is not part of ${recipe.remedyName}.`
+      );
+    },
+    [handlePickBioIngredient3D, updateBioCraftSession]
+  );
+
+  const handleMixAtBench3D = useCallback(() => {
+    const sess = bioLabCraftSessionRef.current;
+    if (isCraftSessionReadyToMix(sess)) {
+      workshopAudio.playPourAndBloom();
+      handleCraftBioRemedy(sess.recipeType, sess.collectedIngredients, sess.targetPodIndex);
+      return;
+    }
+    const nextReq = getNextRequiredIngredient(sess);
+    if (nextReq) {
+      const nextIng = getIngredientById(nextReq);
+      workshopVoiceover.speakCustom(
+        `Pick ${nextIng.name} from the gold orb on ${SHELF_RACK_LABELS[nextIng.shelf]} before mixing!`
+      );
+    }
+  }, [handleCraftBioRemedy]);
+
+  bioIngredientPickHandlerRef.current = handlePickBioIngredient3D;
+  bioMixBenchHandlerRef.current = handleMixAtBench3D;
+
+  const handleSelectBioRecipe = useCallback(
+    (alertType: BioAlertType) => {
+      workshopAudio.playPickup();
+      updateBioCraftSession((prev) => ({
+        ...prev,
+        recipeType: alertType,
+        collectedIngredients: [],
+      }));
+      const recipe = BIO_RECIPES[alertType];
+      const firstId = recipe.ingredients[0];
+      const firstIng = getIngredientById(firstId);
+      workshopVoiceover.speakCustom(
+        `Selected ${recipe.remedyName} for ${recipe.alertTitle}. Follow the gold glowing orb on ${SHELF_RACK_LABELS[firstIng.shelf]} to pick ${firstIng.name}!`
+      );
+    },
+    [updateBioCraftSession]
+  );
+
+  const handleSelectBioTargetPod = useCallback(
+    (podIndex: 0 | 1 | 2 | null) => {
+      updateBioCraftSession((prev) => {
+        const pod = podIndex !== null ? bioLabStateRef.current.pods[podIndex] : null;
+        const nextRecipe = pod?.activeAlert ? pod.activeAlert.alertType : prev.recipeType;
+        return {
+          recipeType: nextRecipe,
+          collectedIngredients: nextRecipe !== prev.recipeType ? [] : prev.collectedIngredients,
+          targetPodIndex: podIndex,
+        };
+      });
+    },
+    [updateBioCraftSession]
+  );
+
+  const handleClearBioCollected = useCallback(() => {
+    workshopAudio.playPickup();
+    updateBioCraftSession((prev) => ({
+      ...prev,
+      collectedIngredients: [],
+    }));
+  }, [updateBioCraftSession]);
 
   const handleDiscardBioRemedy = useCallback(() => {
     workshopAudio.playPickup();
@@ -3975,6 +4428,229 @@ export function App() {
                 </div>
               );
             })()}
+
+          {/* Compact Non-Blocking 3D Bio Lab Step-by-Step Glowing Orb Guide Bar */}
+          {hudState.activeZone === 'biolab' &&
+            !bioLabOpen &&
+            !rackPanelOpen &&
+            !elNinoHubOpen &&
+            !compostModalOpen && (() => {
+              const sess = bioLabCraftSession;
+              const recipe = BIO_RECIPES[sess.recipeType];
+              const nextReq = getNextRequiredIngredient(sess);
+              const nextIng = nextReq ? getIngredientById(nextReq) : null;
+              const readyMix = isCraftSessionReadyToMix(sess);
+              const doneCount = recipe.ingredients.filter((id) =>
+                sess.collectedIngredients.includes(id)
+              ).length;
+              const isDoorActive =
+                hudState.bioLabTarget === 'kitchen_door' ||
+                hudState.bioLabTarget === 'garden_door' ||
+                hudState.bioLabTarget === 'compost_door';
+              if (isDoorActive) return null;
+
+              return (
+                <div className="fixed bottom-28 sm:bottom-24 left-1/2 -translate-x-1/2 z-20 w-[min(94vw,46rem)] rounded-2xl bg-slate-950/92 border border-teal-400/50 px-3 py-2.5 shadow-2xl space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      <FlaskConical className="w-3.5 h-3.5 text-teal-300 shrink-0" />
+                      <span className="font-mono font-bold text-teal-300 uppercase">
+                        Bio Lab Step {Math.min(recipe.ingredients.length, doneCount + (readyMix ? 0 : 1))}/
+                        {recipe.ingredients.length}
+                      </span>
+                      <span className="text-slate-300 truncate">
+                        · {recipe.alertTitle} → <strong className="text-white">{recipe.remedyName}</strong>
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {sess.collectedIngredients.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleClearBioCollected}
+                          className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-400 hover:text-white cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Reset</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleOpenBioLab}
+                        className="text-[11px] font-mono text-teal-300 hover:text-white underline cursor-pointer"
+                      >
+                        Full Bench
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Quick Formula Selector */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(Object.keys(BIO_RECIPES) as BioAlertType[]).map((rType) => {
+                      const r = BIO_RECIPES[rType];
+                      const active = sess.recipeType === rType;
+                      const unlocked = bioLabState.unlockedRemedies.includes(rType);
+                      return (
+                        <button
+                          key={rType}
+                          type="button"
+                          onClick={() => handleSelectBioRecipe(rType)}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                            active
+                              ? 'bg-teal-600/35 border-teal-400 text-white'
+                              : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
+                          }`}
+                        >
+                          <span>{r.alertTitle}</span>
+                          {unlocked && <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Required Ingredients Progress Chips */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {recipe.ingredients.map((id) => {
+                      const ing = getIngredientById(id);
+                      const collected = sess.collectedIngredients.includes(id);
+                      const isNext = id === nextReq;
+                      return (
+                        <span
+                          key={id}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono border ${
+                            collected
+                              ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                              : isNext
+                                ? 'bg-amber-500/20 border-amber-400 text-amber-200 font-bold'
+                                : 'bg-slate-900 border-slate-700 text-slate-400'
+                          }`}
+                        >
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: isNext ? '#facc15' : ing.swatchHex }}
+                          />
+                          <span>
+                            {collected ? '✓ ' : isNext ? '★ ' : ''}
+                            {ing.name}
+                          </span>
+                        </span>
+                      );
+                    })}
+                  </div>
+
+                  {/* Live Action Direction */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800/80 text-[11px]">
+                    <span className="text-slate-200 leading-snug">
+                      {nextIng ? (
+                        <>
+                          <span className="text-amber-300 font-bold">Gold Orb:</span>{' '}
+                          Walk to <span className="text-teal-300 font-semibold">{SHELF_RACK_LABELS[nextIng.shelf]}</span> and tap or press <span className="font-mono text-white">E</span> on{' '}
+                          <span className="font-bold text-white">{nextIng.name}</span>.
+                        </>
+                      ) : (
+                        <>
+                          <span className="text-emerald-300 font-bold">All staged!</span>{' '}
+                          Walk to the Central Mixing Bench or click Mix &amp; Craft below.
+                        </>
+                      )}
+                    </span>
+
+                    {readyMix && (
+                      <button
+                        type="button"
+                        onClick={handleMixAtBench3D}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Beaker className="w-3.5 h-3.5" />
+                        <span>Mix &amp; Craft {recipe.remedyName}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
+          {/* Automated El Niño Weather Alert Banner (Non-Blocking HUD Strip) */}
+          {weatherAlertBanner &&
+            !bioLabOpen &&
+            !rackPanelOpen &&
+            !elNinoHubOpen &&
+            !compostModalOpen && (() => {
+              const Icon =
+                weatherAlertBanner.mode === 'rain_storm'
+                  ? CloudLightning
+                  : weatherAlertBanner.mode === 'windy'
+                    ? Wind
+                    : weatherAlertBanner.mode === 'heatwave' ||
+                        weatherAlertBanner.mode === 'elnino_watch'
+                      ? Flame
+                      : Sun;
+              const isSevere = weatherAlertBanner.mode !== 'normal';
+              return (
+                <div
+                  className={`fixed top-44 sm:top-28 left-1/2 -translate-x-1/2 z-30 w-[min(94vw,42rem)] rounded-xl border px-3 py-2 shadow-2xl flex flex-wrap items-center justify-between gap-2 ${
+                    isSevere
+                      ? 'bg-amber-950/95 border-amber-400 text-amber-50'
+                      : 'bg-slate-950/95 border-sky-400/60 text-sky-50'
+                  }`}
+                >
+                  <div className="flex items-start gap-2 min-w-0 flex-1">
+                    <Icon
+                      className={`w-4 h-4 shrink-0 mt-0.5 ${
+                        isSevere ? 'text-amber-300' : 'text-sky-300'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-mono font-bold uppercase tracking-wider text-amber-300 truncate">
+                        {weatherAlertBanner.title}
+                      </div>
+                      <p className="text-xs leading-snug text-slate-100">
+                        {weatherAlertBanner.body}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWeatherAlertBanner(null);
+                        handleSwitchZone('garden');
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      Check 2 Garden
+                    </button>
+                    {weatherAlertBanner.bioAlertType && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetAlert = weatherAlertBanner.bioAlertType!;
+                          if (bioLabCraftSessionRef.current.collectedIngredients.length === 0) {
+                            updateBioCraftSession((prev) => ({
+                              ...prev,
+                              recipeType: targetAlert,
+                            }));
+                          }
+                          setWeatherAlertBanner(null);
+                          handleSwitchZone('biolab');
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-teal-400 hover:bg-teal-300 text-slate-950 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        Go 5 Bio Lab
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setWeatherAlertBanner(null)}
+                      aria-label="Dismiss weather alert"
+                      className="p-1 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
         </>
       )}
 
@@ -4112,6 +4788,11 @@ export function App() {
           unlockedRemedies={bioLabState.unlockedRemedies}
           crisisStatus={crisisStatus}
           profESpeaking={voiceover.speaking}
+          craftSession={bioLabCraftSession}
+          onSelectRecipe={handleSelectBioRecipe}
+          onToggleIngredient={handleToggleBioIngredientModal}
+          onSelectTargetPod={handleSelectBioTargetPod}
+          onClearCollected={handleClearBioCollected}
           onClose={() => setBioLabOpen(false)}
           onHudGuidance={(text) => workshopVoiceover.speakCustom(text)}
           onReplayVoiceover={handleReplayVoiceover}
@@ -4142,6 +4823,8 @@ export function App() {
           windbreakInstalled={farmerProfile.windbreakInstalled}
           stormBraceInstalled={farmerProfile.stormBraceInstalled}
           weatherMode={farmerProfile.weatherMode}
+          autoWeatherEnabled={autoWeatherEnabled}
+          onToggleAutoWeather={() => setAutoWeatherEnabled((v) => !v)}
           litresSaved={farmerProfile.litresSaved}
           compostCycleCount={farmerProfile.compostCycleCount}
           onClose={() => setElNinoHubOpen(false)}

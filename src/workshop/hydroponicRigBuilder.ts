@@ -27,6 +27,7 @@ export interface HydroponicRigHandle {
     alignedIndex: number | null,
     isHolding: boolean
   ) => ManualToolStepResult;
+  snapTarget?: (targetIndex: number) => boolean;
   update: (dt: number, time: number) => void;
   dispose: () => void;
 }
@@ -216,6 +217,9 @@ export function buildHydroponicRig(
   inspectionWindow.position.set(0, PIPE_CENTER_Y, 0);
   manifoldGroup.add(inspectionWindow);
 
+  const leftFittingGroup = new THREE.Group();
+  manifoldGroup.add(leftFittingGroup);
+
   const leftElbow = new THREE.Mesh(
     new THREE.TorusGeometry(0.072, PIPE_RADIUS * 1.04, 14, 20, Math.PI * 0.5),
     mats.pvcMat
@@ -223,7 +227,7 @@ export function buildHydroponicRig(
   leftElbow.position.set(-0.62, PIPE_CENTER_Y + 0.072, 0);
   leftElbow.rotation.z = Math.PI;
   leftElbow.castShadow = true;
-  manifoldGroup.add(leftElbow);
+  leftFittingGroup.add(leftElbow);
   pvcOpaqueShellParts.push(leftElbow);
 
   const riserPipe = new THREE.Mesh(
@@ -232,7 +236,7 @@ export function buildHydroponicRig(
   );
   riserPipe.position.set(-0.692, PIPE_CENTER_Y + 0.14, 0);
   riserPipe.castShadow = true;
-  manifoldGroup.add(riserPipe);
+  leftFittingGroup.add(riserPipe);
   pvcOpaqueShellParts.push(riserPipe);
 
   const fillFunnel = new THREE.Mesh(
@@ -241,14 +245,14 @@ export function buildHydroponicRig(
   );
   fillFunnel.position.set(-0.692, PIPE_CENTER_Y + 0.255, 0);
   fillFunnel.castShadow = true;
-  manifoldGroup.add(fillFunnel);
+  leftFittingGroup.add(fillFunnel);
 
   const funnelCore = new THREE.Mesh(
     new THREE.CylinderGeometry(0.044, 0.044, 0.02, 16),
     mats.darkMetalMat
   );
   funnelCore.position.set(-0.692, PIPE_CENTER_Y + 0.21, 0);
-  manifoldGroup.add(funnelCore);
+  leftFittingGroup.add(funnelCore);
 
   const rightCap = new THREE.Mesh(
     new THREE.CylinderGeometry(PIPE_RADIUS * 1.08, PIPE_RADIUS * 1.08, 0.065, 22),
@@ -259,6 +263,76 @@ export function buildHydroponicRig(
   rightCap.castShadow = true;
   manifoldGroup.add(rightCap);
   pvcOpaqueShellParts.push(rightCap);
+
+  // Staged loose end-cap previews beside bench during FIT_END_CAPS before snapping on
+  const looseLeftCapPreview = new THREE.Group();
+  const stagedLeftElbow = new THREE.Mesh(
+    new THREE.TorusGeometry(0.07, PIPE_RADIUS * 0.96, 12, 18, Math.PI * 0.5),
+    mats.pvcMat
+  );
+  stagedLeftElbow.position.set(-0.66, BENCH_TOP_Y + 0.072, 0.2);
+  stagedLeftElbow.rotation.x = Math.PI * 0.5;
+  stagedLeftElbow.castShadow = true;
+  looseLeftCapPreview.add(stagedLeftElbow);
+  const stagedLeftFunnel = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.082, 0.042, 0.085, 18, 1, true),
+    mats.pvcMat
+  );
+  stagedLeftFunnel.position.set(-0.48, BENCH_TOP_Y + 0.043, 0.21);
+  stagedLeftFunnel.castShadow = true;
+  looseLeftCapPreview.add(stagedLeftFunnel);
+  manifoldGroup.add(looseLeftCapPreview);
+
+  const looseRightCapPreview = new THREE.Mesh(
+    new THREE.CylinderGeometry(PIPE_RADIUS * 1.07, PIPE_RADIUS * 1.07, 0.06, 20),
+    mats.pvcMat
+  );
+  looseRightCapPreview.rotation.z = Math.PI * 0.5;
+  looseRightCapPreview.position.set(0.68, BENCH_TOP_Y + PIPE_RADIUS * 1.07, 0.19);
+  looseRightCapPreview.castShadow = true;
+  manifoldGroup.add(looseRightCapPreview);
+
+  // End-cap assembly bullseye targets (0 = Left Elbow & Riser, 1 = Right End Cap)
+  const capTargetGroups: THREE.Group[] = [];
+  const capHitMeshes: THREE.Mesh[] = [];
+  const capRingMats: THREE.MeshBasicMaterial[] = [];
+
+  [-0.62, 0.635].forEach((cx, idx) => {
+    const cg = new THREE.Group();
+    cg.position.set(cx, PIPE_CENTER_Y, 0);
+
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+    });
+    disposableMats.push(ringMat);
+    capRingMats.push(ringMat);
+
+    const capRing = new THREE.Mesh(
+      new THREE.TorusGeometry(PIPE_RADIUS + 0.012, 0.006, 10, 26),
+      ringMat
+    );
+    capRing.rotation.y = Math.PI * 0.5;
+    cg.add(capRing);
+
+    const outerHalo = new THREE.Mesh(
+      new THREE.RingGeometry(PIPE_RADIUS + 0.018, PIPE_RADIUS + 0.032, 24),
+      ringMat
+    );
+    outerHalo.rotation.y = idx === 0 ? -Math.PI * 0.5 : Math.PI * 0.5;
+    cg.add(outerHalo);
+
+    const hitSphere = new THREE.Mesh(new THREE.SphereGeometry(0.145, 10, 8), hitboxMat);
+    hitSphere.userData.targetKind = 'cap';
+    hitSphere.userData.targetIndex = idx;
+    cg.add(hitSphere);
+    capHitMeshes.push(hitSphere);
+
+    manifoldGroup.add(cg);
+    capTargetGroups.push(cg);
+  });
 
   // Reservoir Water Volume + Left Hydrostatic Riser Column (for water stabilization visual)
   const waterChannelGroup = new THREE.Group();
@@ -378,10 +452,21 @@ export function buildHydroponicRig(
 
   const plantSprouts: THREE.Group[] = [];
   const moisturePulses: THREE.Mesh[] = [];
+  const individualCupGroups: THREE.Group[] = [];
+  const individualMediaGroups: THREE.Group[] = [];
+  const cupTargetGroups: THREE.Group[] = [];
+  const cupHitMeshes: THREE.Mesh[] = [];
+  const cupBullseyeMats: THREE.MeshBasicMaterial[] = [];
 
   PORT_X_POSITIONS.forEach((px, idx) => {
     const pod = new THREE.Group();
     pod.position.set(px, PIPE_CENTER_Y + PIPE_RADIUS, 0);
+
+    // Net-cup basket & rim (inserted individually during INSERT_NET_CUPS)
+    const cupGroup = new THREE.Group();
+    cupGroup.visible = false;
+    pod.add(cupGroup);
+    individualCupGroups.push(cupGroup);
 
     const cupRim = new THREE.Mesh(
       new THREE.TorusGeometry(0.045, 0.0055, 8, 20),
@@ -389,14 +474,51 @@ export function buildHydroponicRig(
     );
     cupRim.rotation.x = Math.PI * 0.5;
     cupRim.position.y = 0.004;
-    pod.add(cupRim);
+    cupGroup.add(cupRim);
 
     const cupBasket = new THREE.Mesh(
       new THREE.CylinderGeometry(0.041, 0.031, 0.056, 16, 1, true),
       mats.netCupMat
     );
     cupBasket.position.y = -0.024;
-    pod.add(cupBasket);
+    cupGroup.add(cupBasket);
+
+    // Net-cup placement bullseye target on drilled hole
+    const cg = new THREE.Group();
+    cg.position.set(px, PIPE_CENTER_Y + PIPE_RADIUS + 0.007, 0);
+
+    const cMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+    });
+    disposableMats.push(cMat);
+    cupBullseyeMats.push(cMat);
+
+    const cupRing = new THREE.Mesh(new THREE.RingGeometry(0.033, 0.046, 24), cMat);
+    cupRing.rotation.x = -Math.PI * 0.5;
+    cg.add(cupRing);
+
+    const cupDot = new THREE.Mesh(new THREE.CircleGeometry(0.012, 14), cMat);
+    cupDot.rotation.x = -Math.PI * 0.5;
+    cupDot.position.y = 0.001;
+    cg.add(cupDot);
+
+    const cupHit = new THREE.Mesh(new THREE.SphereGeometry(0.115, 10, 8), hitboxMat);
+    cupHit.userData.targetKind = 'cup';
+    cupHit.userData.targetIndex = idx;
+    cg.add(cupHit);
+    cupHitMeshes.push(cupHit);
+
+    manifoldGroup.add(cg);
+    cupTargetGroups.push(cg);
+
+    // Wick, Soil/LECA, Seeds & Sprout (added during THREAD_WICKS_AND_PLANT)
+    const mediaGroup = new THREE.Group();
+    mediaGroup.visible = false;
+    pod.add(mediaGroup);
+    individualMediaGroups.push(mediaGroup);
 
     const wickMat = mats.wickDryMat.clone();
     disposableMats.push(wickMat);
@@ -404,12 +526,12 @@ export function buildHydroponicRig(
 
     const wickCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0, -0.015, 0),
-      new THREE.Vector3(0.005, -0.055, 0.004),
-      new THREE.Vector3(-0.004, -0.095, -0.003),
-      new THREE.Vector3(0.012, -0.125, 0.006),
+      new THREE.Vector3(0.004, -0.052, 0.016),
+      new THREE.Vector3(-0.003, -0.092, 0.014),
+      new THREE.Vector3(0.008, -0.125, 0.01),
     ]);
-    const wickMesh = new THREE.Mesh(new THREE.TubeGeometry(wickCurve, 14, 0.0065, 8, false), wickMat);
-    pod.add(wickMesh);
+    const wickMesh = new THREE.Mesh(new THREE.TubeGeometry(wickCurve, 14, 0.007, 8, false), wickMat);
+    mediaGroup.add(wickMesh);
 
     const pulseMat = new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
@@ -418,9 +540,9 @@ export function buildHydroponicRig(
     });
     disposableMats.push(pulseMat);
     const pulse = new THREE.Mesh(new THREE.SphereGeometry(0.01, 10, 8), pulseMat);
-    pulse.position.set(0, -0.11, 0);
+    pulse.position.set(0, -0.11, 0.014);
     pulse.visible = false;
-    pod.add(pulse);
+    mediaGroup.add(pulse);
     moisturePulses.push(pulse);
 
     const subMat = mats.substrateDryMat.clone();
@@ -432,21 +554,21 @@ export function buildHydroponicRig(
       subMat
     );
     substrateMound.position.y = -0.016;
-    pod.add(substrateMound);
+    mediaGroup.add(substrateMound);
 
     for (let p = 0; p < 5; p++) {
       const ang = (p / 5) * Math.PI * 2 + idx * 0.8;
       const pebble = new THREE.Mesh(new THREE.DodecahedronGeometry(0.0085, 0), mats.lecaMat);
       pebble.position.set(Math.cos(ang) * 0.021, 0.008, Math.sin(ang) * 0.021);
-      pod.add(pebble);
+      mediaGroup.add(pebble);
     }
 
     const seedA = new THREE.Mesh(new THREE.SphereGeometry(0.005, 8, 6), mats.seedMat);
     seedA.position.set(-0.007, 0.01, 0.005);
-    pod.add(seedA);
+    mediaGroup.add(seedA);
     const seedB = new THREE.Mesh(new THREE.SphereGeometry(0.005, 8, 6), mats.seedMat);
     seedB.position.set(0.007, 0.01, -0.004);
-    pod.add(seedB);
+    mediaGroup.add(seedB);
 
     const sprout = new THREE.Group();
     sprout.position.y = 0.008;
@@ -476,7 +598,7 @@ export function buildHydroponicRig(
       sprout.add(leafPivot);
     }
 
-    pod.add(sprout);
+    mediaGroup.add(sprout);
     plantSprouts.push(sprout);
     plantingGroup.add(pod);
   });
@@ -553,11 +675,15 @@ export function buildHydroponicRig(
   let growthProgress = 0;
   let cutawayEnabled = false;
 
-  // Manual cut & drill progress arrays
+  // Manual cut, end-cap, drill & net-cup progress arrays
   const cutProgress = [0, 0];
   const cutDone = [false, false];
+  const capProgress = [0, 0];
+  const capDone = [false, false];
   const drillProgress = [0, 0, 0, 0];
   const portDone = [false, false, false, false];
+  const cupProgress = [0, 0, 0, 0];
+  const cupDone = [false, false, false, false];
 
   const drySubColor = mats.substrateDryMat.color;
   const wetSubColor = mats.substrateWetMat.color;
@@ -577,33 +703,59 @@ export function buildHydroponicRig(
     applyCutaway(cutawayMode);
 
     const isSawStep = step === 'CUT_AND_ASSEMBLE_PVC';
+    const isCapStep = step === 'FIT_END_CAPS';
     const isDrillStep = step === 'DRILL_PORTS';
-    const hasManifold = step !== 'GET_SAW' && step !== 'CUT_AND_ASSEMBLE_PVC';
-    const allPortsDone = hasManifold && step !== 'GET_DRILL' && step !== 'DRILL_PORTS';
+    const isCupStep = step === 'INSERT_NET_CUPS';
+    const hasPipeOnCradles = step !== 'GET_SAW' && step !== 'CUT_AND_ASSEMBLE_PVC';
+    const allCapsDone = hasPipeOnCradles && !isCapStep;
+    const allPortsDone = allCapsDone && step !== 'GET_DRILL' && step !== 'DRILL_PORTS';
+    const allCupsDone = allPortsDone && !isCupStep;
     const hasWicks = step === 'FILL_AT_SINK' || step === 'POUR_AND_GROW' || step === 'COMPLETE';
     const hasWaterAndPlants = step === 'COMPLETE';
 
-    // Reset manual progress cleanly when returning to Step 1
+    // Reset manual progress cleanly when returning to earlier steps
     if (step === 'GET_SAW') {
       cutProgress[0] = 0;
       cutProgress[1] = 0;
       cutDone[0] = false;
       cutDone[1] = false;
+      cutKerfMeshes.forEach((k) => (k.visible = false));
+    }
+    if (!hasPipeOnCradles) {
+      capProgress[0] = 0;
+      capProgress[1] = 0;
+      capDone[0] = false;
+      capDone[1] = false;
+    }
+    if (!allCapsDone) {
       for (let i = 0; i < 4; i++) {
         drillProgress[i] = 0;
         portDone[i] = false;
       }
-      cutKerfMeshes.forEach((k) => (k.visible = false));
+    }
+    if (!allPortsDone) {
+      for (let i = 0; i < 4; i++) {
+        cupProgress[i] = 0;
+        cupDone[i] = false;
+      }
     }
 
-    rawStockGroup.visible = !hasManifold;
+    rawStockGroup.visible = !hasPipeOnCradles;
     cutTargetGroups.forEach((cg, i) => {
       cg.visible = isSawStep;
       cutKerfMeshes[i].visible = cutDone[i];
     });
 
-    manifoldGroup.visible = hasManifold;
-    portsGroup.visible = hasManifold && step !== 'GET_DRILL';
+    manifoldGroup.visible = hasPipeOnCradles;
+    leftFittingGroup.visible = allCapsDone || (isCapStep && capDone[0]);
+    rightCap.visible = allCapsDone || (isCapStep && capDone[1]);
+    looseLeftCapPreview.visible = isCapStep && !capDone[0];
+    looseRightCapPreview.visible = isCapStep && !capDone[1];
+    capTargetGroups.forEach((cg, i) => {
+      cg.visible = isCapStep && !capDone[i];
+    });
+
+    portsGroup.visible = allCapsDone && step !== 'GET_DRILL';
     individualPortMeshes.forEach((pm, i) => {
       pm.visible = allPortsDone || (isDrillStep && portDone[i]);
     });
@@ -611,7 +763,16 @@ export function buildHydroponicRig(
       dg.visible = isDrillStep && !portDone[i];
     });
 
-    plantingGroup.visible = hasWicks;
+    plantingGroup.visible = allPortsDone;
+    individualCupGroups.forEach((cg, i) => {
+      cg.visible = allCupsDone || (isCupStep && cupDone[i]);
+    });
+    individualMediaGroups.forEach((mg) => {
+      mg.visible = hasWicks;
+    });
+    cupTargetGroups.forEach((tg, i) => {
+      tg.visible = isCupStep && !cupDone[i];
+    });
 
     animSaw.visible = false;
     animDrill.visible = false;
@@ -649,10 +810,48 @@ export function buildHydroponicRig(
     if (currentStep === 'CUT_AND_ASSEMBLE_PVC') {
       return cutHitMeshes.filter((_, i) => !cutDone[i]);
     }
+    if (currentStep === 'FIT_END_CAPS') {
+      return capHitMeshes.filter((_, i) => !capDone[i]);
+    }
     if (currentStep === 'DRILL_PORTS') {
       return drillHitMeshes.filter((_, i) => !portDone[i]);
     }
+    if (currentStep === 'INSERT_NET_CUPS') {
+      return cupHitMeshes.filter((_, i) => !cupDone[i]);
+    }
     return [];
+  };
+
+  const snapTarget = (targetIndex: number): boolean => {
+    if (currentStep === 'FIT_END_CAPS') {
+      if (targetIndex < 0 || targetIndex >= capDone.length || capDone[targetIndex]) {
+        return false;
+      }
+      capProgress[targetIndex] = 1;
+      capDone[targetIndex] = true;
+      if (targetIndex === 0) {
+        leftFittingGroup.visible = true;
+        looseLeftCapPreview.visible = false;
+      } else {
+        rightCap.visible = true;
+        looseRightCapPreview.visible = false;
+      }
+      capTargetGroups[targetIndex].visible = false;
+      workshopAudio.playSnapComplete();
+      return true;
+    }
+    if (currentStep === 'INSERT_NET_CUPS') {
+      if (targetIndex < 0 || targetIndex >= cupDone.length || cupDone[targetIndex]) {
+        return false;
+      }
+      cupProgress[targetIndex] = 1;
+      cupDone[targetIndex] = true;
+      individualCupGroups[targetIndex].visible = true;
+      cupTargetGroups[targetIndex].visible = false;
+      workshopAudio.playSnapComplete();
+      return true;
+    }
+    return false;
   };
 
   const stepManualTool = (
@@ -708,6 +907,35 @@ export function buildHydroponicRig(
       };
     }
 
+    if (currentStep === 'FIT_END_CAPS') {
+      capRingMats.forEach((mat, i) => {
+        if (alignedIndex === i && !capDone[i]) {
+          mat.color.setHex(0x34d399);
+          mat.opacity = 1.0;
+        } else {
+          mat.color.setHex(0xfbbf24);
+          mat.opacity = 0.75 + Math.sin(time * 4.2 + i) * 0.2;
+        }
+      });
+
+      const activeIdx = alignedIndex !== null && !capDone[alignedIndex] ? alignedIndex : null;
+      if (activeIdx !== null && isHolding) {
+        workshopAudio.playSawStroke();
+        capProgress[activeIdx] = Math.min(1, capProgress[activeIdx] + dt / 0.42);
+        if (capProgress[activeIdx] >= 1) {
+          snapTarget(activeIdx);
+        }
+      }
+
+      const completedCount = capDone.filter(Boolean).length;
+      return {
+        stepDone: completedCount === capDone.length,
+        subProgress: activeIdx !== null ? capProgress[activeIdx] : 0,
+        completedCount,
+        totalCount: capDone.length,
+      };
+    }
+
     if (currentStep === 'DRILL_PORTS') {
       drillBullseyeMats.forEach((mat, i) => {
         if (alignedIndex === i && !portDone[i]) {
@@ -757,6 +985,34 @@ export function buildHydroponicRig(
         subProgress: activeIdx !== null ? drillProgress[activeIdx] : 0,
         completedCount,
         totalCount: portDone.length,
+      };
+    }
+
+    if (currentStep === 'INSERT_NET_CUPS') {
+      cupBullseyeMats.forEach((mat, i) => {
+        if (alignedIndex === i && !cupDone[i]) {
+          mat.color.setHex(0x34d399);
+          mat.opacity = 1.0;
+        } else {
+          mat.color.setHex(0xfbbf24);
+          mat.opacity = 0.75 + Math.sin(time * 4.5 + i) * 0.2;
+        }
+      });
+
+      const activeIdx = alignedIndex !== null && !cupDone[alignedIndex] ? alignedIndex : null;
+      if (activeIdx !== null && isHolding) {
+        cupProgress[activeIdx] = Math.min(1, cupProgress[activeIdx] + dt / 0.32);
+        if (cupProgress[activeIdx] >= 1) {
+          snapTarget(activeIdx);
+        }
+      }
+
+      const completedCount = cupDone.filter(Boolean).length;
+      return {
+        stepDone: completedCount === cupDone.length,
+        subProgress: activeIdx !== null ? cupProgress[activeIdx] : 0,
+        completedCount,
+        totalCount: cupDone.length,
       };
     }
 
@@ -873,6 +1129,7 @@ export function buildHydroponicRig(
     startActionAnim,
     getRaycastTargets,
     stepManualTool,
+    snapTarget,
     update,
     dispose,
   };

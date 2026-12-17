@@ -35,12 +35,16 @@ const STEP_NARRATION: Record<BuildStepId, string> = {
   GET_SAW: INTRO_NARRATION['7-9'],
   CUT_AND_ASSEMBLE_PVC:
     'Bring that hacksaw to the island workbench! Aim your center reticle at each glowing mark on the PVC pipe and hold to saw it cleanly.',
+  FIT_END_CAPS:
+    'Clean cuts! Now seal both ends of the pipe yourself—fit the 90 degree fill elbow on the left side and the PVC end cap on the right side.',
   GET_DRILL:
-    'Magnificent cuts! Now walk to the North-East counter and equip the cordless drill with the hole-saw bit.',
+    'Both ends sealed! Now walk to the North-East counter and equip the cordless drill with the hole-saw bit.',
   DRILL_PORTS:
     'Line up your reticle with each of the four marks along the top of the PVC pipe and hold to bore every planting port yourself.',
+  INSERT_NET_CUPS:
+    'Nice drilling! Now drop each of the four net cups individually into its drilled hole on top of the pipe.',
   GET_WICKS:
-    'Splendid precision! Grab the braided cotton capillary wicks and porous soil caddy from the South-East counter.',
+    'All four net cups seated! Grab the braided cotton capillary wicks and porous soil caddy from the South-East counter.',
   THREAD_WICKS_AND_PLANT:
     'Notice why we keep the net-cup above the bottom of the pipe! That air gap lets roots breathe oxygen so they never rot, while the cotton wick reaches down to pull water upward by capillary action.',
   FILL_AT_SINK:
@@ -55,14 +59,18 @@ const TOWER_STEP_NARRATION: Record<BuildStepId, string> = {
   GET_SAW: TOWER_INTRO_NARRATION['7-9'],
   CUT_AND_ASSEMBLE_PVC:
     'Place the circular Reservoir Base onto the Vertical Bay pedestal! Aim your reticle at both glowing base clamps and hold to lock the upright PVC tower straight into the base lid.',
+  FIT_END_CAPS:
+    'Base clamped! Now fit the lower mounting collar and the top distributor cap onto both ends of the upright tower.',
   GET_DRILL:
-    'Tower locked onto the base! Walk to the Bay North-East counter and grab the cordless drill with the circular hole-saw bit.',
+    'Tower sealed and locked! Walk to the Bay North-East counter and grab the cordless drill with the circular hole-saw bit.',
   DRILL_PORTS:
     'Aim your drill reticle at the circular hole marks on both the left and right sides of the upright tower and hold to drill staggered side ports.',
+  INSERT_NET_CUPS:
+    'Clean side holes! Now individually slot each of the four angled planting cups into its drilled side port.',
   GET_WICKS:
-    'Clean circular side holes! Walk to the Bay South counter to collect your small angled containers, porous sponges, and seeds.',
+    'All four angled cups seated! Walk to the Bay South counter to collect your porous sponges and seeds.',
   THREAD_WICKS_AND_PLANT:
-    'Slot each small container into the circular side holes at an angle! Every angled cup holds a damp-ready sponge plug and seeds so nothing spills out.',
+    'Tuck a damp-ready sponge plug and seed into each of the four angled cups so nothing spills out.',
   FILL_AT_SINK:
     'Walk back into the main kitchen sink! Turn on the gooseneck tap to fill your pitcher with fresh water for the tower reservoir.',
   POUR_AND_GROW:

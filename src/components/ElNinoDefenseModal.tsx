@@ -29,6 +29,8 @@ interface ElNinoDefenseModalProps {
   windbreakInstalled: boolean;
   stormBraceInstalled: boolean;
   weatherMode: WeatherMode;
+  autoWeatherEnabled?: boolean;
+  onToggleAutoWeather?: () => void;
   litresSaved: number;
   compostCycleCount: number;
   onClose: () => void;
@@ -59,6 +61,8 @@ export const ElNinoDefenseModal: React.FC<ElNinoDefenseModalProps> = ({
   windbreakInstalled,
   stormBraceInstalled,
   weatherMode,
+  autoWeatherEnabled = true,
+  onToggleAutoWeather,
   litresSaved,
   compostCycleCount,
   onClose,
@@ -123,12 +127,27 @@ export const ElNinoDefenseModal: React.FC<ElNinoDefenseModalProps> = ({
                   Switching weather updates 3D sky, rain, lightning, wind gust animation &amp; crop evaporation right away.
                 </p>
               </div>
-              <span
-                style={{ borderColor: weather.badgeHex, color: weather.badgeHex }}
-                className="font-mono text-xs font-bold px-2.5 py-1 rounded-lg bg-slate-950 border shrink-0"
-              >
-                {weather.tempLabel}
-              </span>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {onToggleAutoWeather && (
+                  <button
+                    type="button"
+                    onClick={onToggleAutoWeather}
+                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-mono font-semibold cursor-pointer transition-colors ${
+                      autoWeatherEnabled
+                        ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300'
+                        : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {autoWeatherEnabled ? 'Auto El Niño Cycle: On' : 'Auto El Niño Cycle: Paused'}
+                  </button>
+                )}
+                <span
+                  style={{ borderColor: weather.badgeHex, color: weather.badgeHex }}
+                  className="font-mono text-xs font-bold px-2.5 py-1 rounded-lg bg-slate-950 border shrink-0"
+                >
+                  {weather.tempLabel}
+                </span>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">

@@ -264,7 +264,7 @@ export const WorkshopHud: React.FC<WorkshopHudProps> = ({
             {isKitchen ? (
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="text-[11px] sm:text-xs font-mono font-semibold text-emerald-400 tabular-nums shrink-0">
-                  {isComplete ? '8/8' : `${step.stepNumber}/${step.totalSteps}`}
+                  {isComplete ? `${step.totalSteps}/${step.totalSteps}` : `${step.stepNumber}/${step.totalSteps}`}
                 </span>
                 <span className="text-[11px] sm:text-sm font-semibold text-white truncate max-w-[44vw] sm:max-w-none">
                   {step.title}

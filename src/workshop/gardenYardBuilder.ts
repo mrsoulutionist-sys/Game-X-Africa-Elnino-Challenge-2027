@@ -1494,11 +1494,15 @@ export function buildGardenYard(
 
     const topHeight = 0.45 + (clampedSize - 1) * 0.31 + 0.25;
     const firstBuilt = builtMap.get(0) ?? builtRacks?.[0];
+    const anyTierInstalled = tiers.slice(0, clampedSize).some((t) => t.pipeInstalled);
+    const spineBuilt = Boolean(firstBuilt) || anyTierInstalled;
     const spineMat = firstBuilt
       ? resolveRackFrameMat(firstBuilt.materialId)
-      : rackBuildSession && rackBuildSession.activeRackIndex !== null
-        ? resolveRackFrameMat(rackBuildSession.materialId)
-        : mats.rackUnbuiltGhostMat;
+      : anyTierInstalled
+        ? mats.rackReclaimedPvcMat
+        : rackBuildSession && rackBuildSession.activeRackIndex !== null
+          ? resolveRackFrameMat(rackBuildSession.materialId)
+          : mats.rackUnbuiltGhostMat;
 
     // A-frame spine uprights on left & right
     [-0.78, 0.78].forEach((ux) => {
@@ -1508,7 +1512,7 @@ export function buildGardenYard(
       );
       frontLeg.position.set(ux, topHeight * 0.5, 0.12);
       frontLeg.rotation.x = -0.14;
-      frontLeg.castShadow = Boolean(firstBuilt);
+      frontLeg.castShadow = spineBuilt;
       dynamicRackGroup.add(frontLeg);
 
       const backLeg = new THREE.Mesh(
@@ -1517,7 +1521,7 @@ export function buildGardenYard(
       );
       backLeg.position.set(ux, topHeight * 0.5, -0.34);
       backLeg.rotation.x = 0.16;
-      backLeg.castShadow = Boolean(firstBuilt);
+      backLeg.castShadow = spineBuilt;
       dynamicRackGroup.add(backLeg);
 
       const foot = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.04, 0.92), spineMat);
@@ -1565,16 +1569,18 @@ export function buildGardenYard(
         harvested: false,
       };
       const builtSpec = builtMap.get(i);
-      const isRackBuilt = Boolean(builtSpec);
-      const isActivelyAssembling = activeIdx === i && Boolean(rackBuildSession);
+      const isRackBuilt = Boolean(builtSpec) || tier.pipeInstalled;
+      const isActivelyAssembling = !isRackBuilt && activeIdx === i && Boolean(rackBuildSession);
       const sessionMat = rackBuildSession
         ? resolveRackFrameMat(rackBuildSession.materialId)
         : mats.darkMetalMat;
       const bayMat = builtSpec
         ? resolveRackFrameMat(builtSpec.materialId)
-        : isActivelyAssembling
-          ? sessionMat
-          : mats.rackUnbuiltGhostMat;
+        : tier.pipeInstalled
+          ? mats.rackReclaimedPvcMat
+          : isActivelyAssembling
+            ? sessionMat
+            : mats.rackUnbuiltGhostMat;
       const ty = 0.4 + i * 0.31;
       const tz = 0.24 - i * 0.095;
 
@@ -1774,18 +1780,23 @@ export function buildGardenYard(
         cup.position.y = -0.016;
         pod.add(cup);
 
+        const wickCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(0, -0.014, 0),
+          new THREE.Vector3(0.004, -0.044, 0.016),
+          new THREE.Vector3(-0.003, -0.078, 0.018),
+          new THREE.Vector3(0.006, -0.106, 0.01),
+        ]);
         const wick = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.0055, 0.0055, 0.088, 8),
+          new THREE.TubeGeometry(wickCurve, 12, 0.007, 8, false),
           tier.wateredAtMs !== null ? mats.wickWetMat : mats.wickDryMat
         );
-        wick.position.y = -0.062;
         pod.add(wick);
 
         const pulse = new THREE.Mesh(
           new THREE.SphereGeometry(0.0085, 8, 6),
           mats.waterStreamMat
         );
-        pulse.position.y = -0.095;
+        pulse.position.set(0, -0.095, 0.016);
         pulse.visible = tier.wateredAtMs !== null;
         pod.add(pulse);
         pulses.push(pulse);
@@ -1852,7 +1863,16 @@ export function buildGardenYard(
       gardenPods && gardenPods.length === 3 ? gardenPods : createDefaultGardenPods();
 
     const vActiveIdx = verticalBuildSession?.activeSlotIndex ?? null;
-    if (vActiveIdx !== null && vActiveIdx >= 0 && vActiveIdx < 3 && verticalBuildSession) {
+    const vSessionTargetOccupied =
+      vActiveIdx !== null &&
+      (safeGardenPods[vActiveIdx]?.structureType !== null || safeVerticalSlots[vActiveIdx]?.built);
+    if (
+      vActiveIdx !== null &&
+      vActiveIdx >= 0 &&
+      vActiveIdx < 3 &&
+      verticalBuildSession &&
+      !vSessionTargetOccupied
+    ) {
       verticalBuildOverlayGroup.visible = true;
       verticalBayTargetGroup.position.set(0, 0.055, VERTICAL_SLOT_Z_OFFSETS[vActiveIdx]);
 
@@ -1973,7 +1993,7 @@ export function buildGardenYard(
         }
 
         // Case A: Pod has a Horizontal Aeroponic build assigned from Kitchen!
-        if (podStruct === 'horizontal' && !(vActiveIdx === slot.slotIndex && verticalBuildSession)) {
+        if (podStruct === 'horizontal') {
           const hFrameMat = mats.rackReclaimedPvcMat;
           // Compact A-frame stand
           [-0.36, 0.36].forEach((hx) => {
@@ -2075,18 +2095,23 @@ export function buildGardenYard(
             cup.position.y = -0.014;
             cupGroup.add(cup);
 
+            const wickCurve = new THREE.CatmullRomCurve3([
+              new THREE.Vector3(0, -0.014, 0),
+              new THREE.Vector3(0.003, -0.042, 0.014),
+              new THREE.Vector3(-0.003, -0.068, 0.015),
+              new THREE.Vector3(0.005, -0.094, 0.008),
+            ]);
             const wick = new THREE.Mesh(
-              new THREE.CylinderGeometry(0.005, 0.005, 0.078, 8),
+              new THREE.TubeGeometry(wickCurve, 12, 0.0065, 8, false),
               pod.wateredAtMs !== null ? mats.wickWetMat : mats.wickDryMat
             );
-            wick.position.y = -0.055;
             cupGroup.add(wick);
 
             const pulse = new THREE.Mesh(
               new THREE.SphereGeometry(0.008, 8, 6),
               mats.waterStreamMat
             );
-            pulse.position.y = -0.082;
+            pulse.position.set(0, -0.082, 0.014);
             pulse.visible = pod.wateredAtMs !== null;
             cupGroup.add(pulse);
             hPulses.push(pulse);
@@ -2143,7 +2168,8 @@ export function buildGardenYard(
             : (slot.wateredAtMs ?? pod?.wateredAtMs ?? null);
 
         const isBuilt = effectiveVerticalBuilt;
-        const isAssembling = vActiveIdx === slot.slotIndex && Boolean(verticalBuildSession);
+        const isAssembling =
+          !isBuilt && podStruct === null && vActiveIdx === slot.slotIndex && Boolean(verticalBuildSession);
         const frameMat = isBuilt
           ? resolveRackFrameMat(slot.materialId)
           : isAssembling && verticalBuildSession

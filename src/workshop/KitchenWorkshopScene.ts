@@ -50,8 +50,13 @@ import {
 } from './verticalRacks';
 import { buildBioLabRoom, type BioLabRoomHandle, type BioLabTargetKind } from './bioLabRoomBuilder';
 import {
+  BIO_RECIPES,
   createDefaultGardenPods,
+  getIngredientById,
+  isCraftSessionReadyToMix,
   type BioAlertType,
+  type BioIngredientId,
+  type BioLabCraftSession,
   type CraftedRemedyItem,
   type GardenPodSlot,
 } from './bioLabData';
@@ -90,6 +95,8 @@ export interface WorkshopHudState {
   compostTarget: CompostTargetKind;
   solarTarget: SolarTargetKind;
   bioLabTarget: BioLabTargetKind;
+  bioLabIngredientId: BioIngredientId | null;
+  bioLabCraftSession: BioLabCraftSession;
   rackBuildSession: RackBuildSessionState | null;
   rackSubActionLabel: string;
   verticalRackBuildSession: VerticalRackBuildSessionState | null;
@@ -129,6 +136,8 @@ export interface SceneCallbacks {
   onOpenElNinoHub: () => void;
   onOpenCompostStation: (workstation?: 1 | 2 | 3) => void;
   onOpenBioLab: () => void;
+  onBioIngredientPicked?: (ingredientId: BioIngredientId) => void;
+  onBioMixAtBench?: () => void;
   onDoor3Update: (
     updater: (prev: Door3ProgressState) => Door3ProgressState,
     bonusLitres?: number,
@@ -192,6 +201,12 @@ export class KitchenWorkshopScene {
   private compostTarget: CompostTargetKind = null;
   private solarTarget: SolarTargetKind = null;
   private bioLabTarget: BioLabTargetKind = null;
+  private bioLabIngredientId: BioIngredientId | null = null;
+  private bioLabCraftSession: BioLabCraftSession = {
+    recipeType: 'pest_chewing',
+    collectedIngredients: [],
+    targetPodIndex: null,
+  };
   private solarState: SolarProgressState = { ...DEFAULT_SOLAR_PROGRESS };
   private door3Progress: Door3ProgressState = { ...DEFAULT_DOOR3_PROGRESS };
   private resilience: GardenResilienceState = {
@@ -232,6 +247,8 @@ export class KitchenWorkshopScene {
   private lastCompostTarget: CompostTargetKind = null;
   private lastSolarTarget: SolarTargetKind = null;
   private lastBioLabTarget: BioLabTargetKind = null;
+  private lastBioLabIngredientId: BioIngredientId | null = null;
+  private lastBioLabCraftSig = '';
   private lastRackBuildSig = '';
   private lastVerticalBuildSig = '';
 
@@ -461,7 +478,9 @@ export class KitchenWorkshopScene {
     if (step === 'CUT_AND_ASSEMBLE_PVC') {
       return this.kitchenBuildOption === 'tower' ? 'tower_base' : 'hacksaw';
     }
+    if (step === 'FIT_END_CAPS') return 'end_caps';
     if (step === 'DRILL_PORTS') return 'drill';
+    if (step === 'INSERT_NET_CUPS') return 'net_cups';
     if (step === 'THREAD_WICKS_AND_PLANT') {
       return this.kitchenBuildOption === 'tower' ? 'tower_pods' : 'wicks';
     }
@@ -667,6 +686,7 @@ export class KitchenWorkshopScene {
 
   public syncGardenPods(pods: GardenPodSlot[]): void {
     this.latestGardenPods = [...pods];
+    this.syncDefaultVerticalRackSession();
     this.refreshGardenVisuals();
     this.emitState(true);
   }
@@ -674,12 +694,25 @@ export class KitchenWorkshopScene {
   public syncBioLabState(
     pods: GardenPodSlot[],
     craftedRemedy: CraftedRemedyItem | null,
-    unlockedRemedies: BioAlertType[]
+    unlockedRemedies: BioAlertType[],
+    craftSession?: BioLabCraftSession
   ): void {
     this.latestGardenPods = [...pods];
-    this.biolab.setBioLabState(pods, craftedRemedy, unlockedRemedies);
+    if (craftSession) {
+      this.bioLabCraftSession = {
+        recipeType: craftSession.recipeType,
+        collectedIngredients: [...craftSession.collectedIngredients],
+        targetPodIndex: craftSession.targetPodIndex,
+      };
+    }
+    this.syncDefaultVerticalRackSession();
+    this.biolab.setBioLabState(pods, craftedRemedy, unlockedRemedies, this.bioLabCraftSession);
     this.refreshGardenVisuals();
     this.emitState(true);
+  }
+
+  public triggerBioLabBrewAnimation(): void {
+    this.biolab.triggerBrewAnimation();
   }
 
   private createFreshRackSession(
@@ -738,7 +771,9 @@ export class KitchenWorkshopScene {
   }
 
   private syncDefaultVerticalRackSession(): void {
-    const firstUnbuilt = this.latestVerticalRacks.find((s) => !s.built);
+    const isSlotOccupied = (s: VerticalTowerRackSlot) =>
+      s.built || this.latestGardenPods[s.slotIndex]?.structureType !== null;
+    const firstUnbuilt = this.latestVerticalRacks.find((s) => !isSlotOccupied(s));
     if (!firstUnbuilt) {
       this.verticalRackBuildSession = null;
       this.garden.resetVerticalRackBuildToolProgress();
@@ -754,7 +789,7 @@ export class KitchenWorkshopScene {
       const activeSlot = this.latestVerticalRacks.find(
         (s) => s.slotIndex === this.verticalRackBuildSession!.activeSlotIndex
       );
-      if (!activeSlot || activeSlot.built) {
+      if (!activeSlot || isSlotOccupied(activeSlot)) {
         const preferredMat = this.verticalRackBuildSession.materialId ?? 'reclaimed_pvc';
         this.verticalRackBuildSession = this.createFreshVerticalRackSession(
           firstUnbuilt.slotIndex,
@@ -898,10 +933,17 @@ export class KitchenWorkshopScene {
 
   // Vertical Tower 3-Rack Build Controls
   public start3DVerticalRackBuild(slotIndex?: VerticalRackSlotIndex, focusCamera = true): void {
-    const firstUnbuilt = this.latestVerticalRacks.find((s) => !s.built)?.slotIndex;
+    const firstUnbuilt = this.latestVerticalRacks.find(
+      (s) => !s.built && this.latestGardenPods[s.slotIndex]?.structureType === null
+    )?.slotIndex;
     const targetIdx = typeof slotIndex === 'number' ? slotIndex : firstUnbuilt;
 
-    if (targetIdx === undefined || targetIdx < 0 || targetIdx > 2) {
+    if (
+      targetIdx === undefined ||
+      targetIdx < 0 ||
+      targetIdx > 2 ||
+      this.latestGardenPods[targetIdx]?.structureType !== null
+    ) {
       this.verticalRackBuildSession = null;
       this.garden.resetVerticalRackBuildToolProgress();
       this.refreshGardenVisuals();
@@ -1305,13 +1347,32 @@ export class KitchenWorkshopScene {
         this.ndcPointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
         this.raycaster.setFromCamera(this.ndcPointer, this.camera);
         const hits = this.raycaster.intersectObjects(this.biolab.interactableObjects, true);
-        if (hits.length > 0 && hits[0].object.userData.bioLabTarget === 'mixing_bench') {
-          this.callbacks.onOpenBioLab();
-          return;
+        if (hits.length > 0) {
+          const ud = hits[0].object.userData;
+          if (ud.bioLabTarget === 'ingredient' && ud.ingredientId) {
+            this.callbacks.onBioIngredientPicked?.(ud.ingredientId as BioIngredientId);
+            return;
+          }
+          if (ud.bioLabTarget === 'mixing_bench') {
+            if (isCraftSessionReadyToMix(this.bioLabCraftSession)) {
+              this.callbacks.onBioMixAtBench?.();
+            } else {
+              this.callbacks.onOpenBioLab();
+            }
+            return;
+          }
         }
       }
+      if (this.bioLabTarget === 'ingredient' && this.bioLabIngredientId) {
+        this.callbacks.onBioIngredientPicked?.(this.bioLabIngredientId);
+        return;
+      }
       if (this.bioLabTarget === 'mixing_bench') {
-        this.callbacks.onOpenBioLab();
+        if (isCraftSessionReadyToMix(this.bioLabCraftSession)) {
+          this.callbacks.onBioMixAtBench?.();
+        } else {
+          this.callbacks.onOpenBioLab();
+        }
       }
       return;
     }
@@ -1391,6 +1452,42 @@ export class KitchenWorkshopScene {
       }
       if (this.compostTarget !== null && !this.isManualAimStep()) {
         this.triggerCurrentAction();
+      }
+      return;
+    }
+
+    if (
+      this.activeZone === 'kitchen' &&
+      (this.stepId === 'FIT_END_CAPS' || this.stepId === 'INSERT_NET_CUPS') &&
+      this.checkInRange()
+    ) {
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        this.ndcPointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        this.ndcPointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+        this.raycaster.setFromCamera(this.ndcPointer, this.camera);
+        const targets = this.rig.getRaycastTargets();
+        const hits = this.raycaster.intersectObjects(targets, false);
+        if (hits.length > 0) {
+          const hitIdx = hits[0].object.userData.targetIndex;
+          if (typeof hitIdx === 'number' && this.rig.snapTarget?.(hitIdx)) {
+            const totalCount = this.stepId === 'FIT_END_CAPS' ? 2 : 4;
+            const remaining = this.rig.getRaycastTargets().length;
+            this.completedSubSteps = totalCount - remaining;
+            this.totalSubSteps = totalCount;
+            this.subProgress = 0;
+            if (remaining === 0) {
+              this.toolId = 'none';
+              if (this.stepId === 'FIT_END_CAPS') {
+                this.advanceTo('GET_DRILL');
+              } else {
+                this.advanceTo('GET_WICKS');
+              }
+            } else {
+              this.emitState(true);
+            }
+          }
+        }
       }
       return;
     }
@@ -1529,6 +1626,14 @@ export class KitchenWorkshopScene {
         this.bioLabTarget === 'garden_door' ||
         this.bioLabTarget === 'compost_door'
       ) {
+        return;
+      }
+      if (this.bioLabTarget === 'ingredient' && this.bioLabIngredientId) {
+        this.callbacks.onBioIngredientPicked?.(this.bioLabIngredientId);
+        return;
+      }
+      if (this.bioLabTarget === 'mixing_bench' && isCraftSessionReadyToMix(this.bioLabCraftSession)) {
+        this.callbacks.onBioMixAtBench?.();
         return;
       }
       this.callbacks.onOpenBioLab();
@@ -1727,7 +1832,12 @@ export class KitchenWorkshopScene {
 
   private isManualAimStep(): boolean {
     if (this.activeZone === 'kitchen') {
-      return this.stepId === 'CUT_AND_ASSEMBLE_PVC' || this.stepId === 'DRILL_PORTS';
+      return (
+        this.stepId === 'CUT_AND_ASSEMBLE_PVC' ||
+        this.stepId === 'FIT_END_CAPS' ||
+        this.stepId === 'DRILL_PORTS' ||
+        this.stepId === 'INSERT_NET_CUPS'
+      );
     }
     if (this.activeZone === 'garden') {
       const horzAim = Boolean(
@@ -1773,7 +1883,12 @@ export class KitchenWorkshopScene {
     this.alignedTargetIndex = null;
     this.subProgress = 0;
     this.completedSubSteps = 0;
-    this.totalSubSteps = next === 'CUT_AND_ASSEMBLE_PVC' ? 2 : next === 'DRILL_PORTS' ? 4 : 0;
+    this.totalSubSteps =
+      next === 'CUT_AND_ASSEMBLE_PVC' || next === 'FIT_END_CAPS'
+        ? 2
+        : next === 'DRILL_PORTS' || next === 'INSERT_NET_CUPS'
+          ? 4
+          : 0;
 
     this.room.setActiveStepVisuals(this.stepId, this.isFillingSink, this.kitchenBuildOption);
     this.rig.setStepState(this.stepId, this.cutawayMode);
@@ -1959,6 +2074,7 @@ export class KitchenWorkshopScene {
   private updateBioLabProximity(): void {
     if (this.activeZone !== 'biolab') {
       this.bioLabTarget = null;
+      this.bioLabIngredientId = null;
       return;
     }
     const px = this.camera.position.x;
@@ -1982,14 +2098,69 @@ export class KitchenWorkshopScene {
 
     if (dKDoor <= 2.1) {
       this.bioLabTarget = 'kitchen_door';
-    } else if (dGDoor <= 2.1) {
+      this.bioLabIngredientId = null;
+      return;
+    }
+    if (dGDoor <= 2.1) {
       this.bioLabTarget = 'garden_door';
-    } else if (dCDoor <= 2.1) {
+      this.bioLabIngredientId = null;
+      return;
+    }
+    if (dCDoor <= 2.1) {
       this.bioLabTarget = 'compost_door';
-    } else if (dBench <= 3.6) {
+      this.bioLabIngredientId = null;
+      return;
+    }
+
+    // Check center-screen aim at a shelf ingredient jar first
+    this.raycaster.setFromCamera(this.centerNdc, this.camera);
+    this.raycaster.far = 4.4;
+    const aimHits = this.raycaster.intersectObjects(this.biolab.interactableObjects, false);
+    this.raycaster.far = Infinity;
+    if (aimHits.length > 0 && aimHits[0].object.userData.bioLabTarget === 'ingredient') {
+      const aimedId = aimHits[0].object.userData.ingredientId as BioIngredientId | undefined;
+      if (aimedId) {
+        const pos = this.biolab.ingredientPositions[aimedId];
+        if (!pos || Math.hypot(px - pos.x, pz - pos.z) <= 3.6) {
+          this.bioLabTarget = 'ingredient';
+          this.bioLabIngredientId = aimedId;
+          return;
+        }
+      }
+    }
+
+    // Central mixing bench takes priority when standing close to it
+    if (dBench <= 2.65) {
       this.bioLabTarget = 'mixing_bench';
+      this.bioLabIngredientId = null;
+      return;
+    }
+
+    // Proximity fallback to the nearest ingredient jar on Racks 1-3
+    let closestId: BioIngredientId | null = null;
+    let closestDist = 2.75;
+    (Object.keys(this.biolab.ingredientPositions) as BioIngredientId[]).forEach((ingId) => {
+      const pos = this.biolab.ingredientPositions[ingId];
+      if (!pos) return;
+      const dist = Math.hypot(px - pos.x, pz - pos.z);
+      if (dist < closestDist) {
+        closestDist = dist;
+        closestId = ingId;
+      }
+    });
+
+    if (closestId) {
+      this.bioLabTarget = 'ingredient';
+      this.bioLabIngredientId = closestId;
+      return;
+    }
+
+    if (dBench <= 3.6) {
+      this.bioLabTarget = 'mixing_bench';
+      this.bioLabIngredientId = null;
     } else {
       this.bioLabTarget = null;
+      this.bioLabIngredientId = null;
     }
   }
 
@@ -2222,10 +2393,17 @@ export class KitchenWorkshopScene {
     this.totalSubSteps = res.totalCount;
 
     if (res.stepDone) {
-      this.toolId = 'none';
       if (this.stepId === 'CUT_AND_ASSEMBLE_PVC') {
+        this.toolId = this.getToolForStep('FIT_END_CAPS');
+        this.advanceTo('FIT_END_CAPS');
+      } else if (this.stepId === 'FIT_END_CAPS') {
+        this.toolId = 'none';
         this.advanceTo('GET_DRILL');
       } else if (this.stepId === 'DRILL_PORTS') {
+        this.toolId = this.getToolForStep('INSERT_NET_CUPS');
+        this.advanceTo('INSERT_NET_CUPS');
+      } else if (this.stepId === 'INSERT_NET_CUPS') {
+        this.toolId = 'none';
         this.advanceTo('GET_WICKS');
       }
     }
@@ -2281,6 +2459,18 @@ export class KitchenWorkshopScene {
     if (this.bioLabTarget === 'kitchen_door') return 'Walk Through → Door 1 Kitchen';
     if (this.bioLabTarget === 'garden_door') return 'Walk Through → Door 2 Garden';
     if (this.bioLabTarget === 'compost_door') return 'Walk Through → Door 3 Compost';
+    if (this.bioLabTarget === 'ingredient' && this.bioLabIngredientId) {
+      const ingName = getIngredientById(this.bioLabIngredientId).name;
+      const alreadyCollected = this.bioLabCraftSession.collectedIngredients.includes(
+        this.bioLabIngredientId
+      );
+      return alreadyCollected ? `${ingName} (On Bench)` : `Pick ${ingName}`;
+    }
+    if (isCraftSessionReadyToMix(this.bioLabCraftSession)) {
+      const remedyName =
+        BIO_RECIPES[this.bioLabCraftSession.recipeType]?.remedyName ?? 'Remedy';
+      return `Mix & Craft ${remedyName}`;
+    }
     return 'Open Mixing Bench & Craft Remedies';
   }
 
@@ -2294,6 +2484,7 @@ export class KitchenWorkshopScene {
     const verticalBuildSig = this.verticalRackBuildSession
       ? `${this.verticalRackBuildSession.activeSlotIndex}:${this.verticalRackBuildSession.step}:${this.verticalRackBuildSession.materialId}:${this.verticalRackBuildSession.baseRailsDone.join('')}:${this.verticalRackBuildSession.collarBracesDone.join('')}:${this.verticalRackBuildSession.anchorsDone.join('')}:${this.verticalRackBuildSession.trayDone}:${this.verticalRackSubActionLabel}`
       : 'none';
+    const bioLabCraftSig = `${this.bioLabCraftSession.recipeType}:${this.bioLabCraftSession.targetPodIndex}:${this.bioLabCraftSession.collectedIngredients.join(',')}`;
 
     if (
       !force &&
@@ -2304,6 +2495,8 @@ export class KitchenWorkshopScene {
       this.compostTarget === this.lastCompostTarget &&
       this.solarTarget === this.lastSolarTarget &&
       this.bioLabTarget === this.lastBioLabTarget &&
+      this.bioLabIngredientId === this.lastBioLabIngredientId &&
+      bioLabCraftSig === this.lastBioLabCraftSig &&
       rackSessionSig === this.lastRackBuildSig &&
       verticalBuildSig === this.lastVerticalBuildSig &&
       !progressChanged
@@ -2319,6 +2512,8 @@ export class KitchenWorkshopScene {
     this.lastCompostTarget = this.compostTarget;
     this.lastSolarTarget = this.solarTarget;
     this.lastBioLabTarget = this.bioLabTarget;
+    this.lastBioLabIngredientId = this.bioLabIngredientId;
+    this.lastBioLabCraftSig = bioLabCraftSig;
     this.lastRackBuildSig = rackSessionSig;
     this.lastVerticalBuildSig = verticalBuildSig;
 
@@ -2419,6 +2614,12 @@ export class KitchenWorkshopScene {
       compostTarget: this.compostTarget,
       solarTarget: this.solarTarget,
       bioLabTarget: this.bioLabTarget,
+      bioLabIngredientId: this.bioLabIngredientId,
+      bioLabCraftSession: {
+        recipeType: this.bioLabCraftSession.recipeType,
+        collectedIngredients: [...this.bioLabCraftSession.collectedIngredients],
+        targetPodIndex: this.bioLabCraftSession.targetPodIndex,
+      },
       rackBuildSession: clonedRackSession,
       rackSubActionLabel: this.rackSubActionLabel,
       verticalRackBuildSession: clonedVerticalSession,

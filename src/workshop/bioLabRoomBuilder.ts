@@ -2,8 +2,11 @@ import * as THREE from 'three';
 import {
   BIO_INGREDIENTS,
   BIO_RECIPES,
+  getNextRequiredIngredient,
+  isCraftSessionReadyToMix,
   type BioAlertType,
   type BioIngredientId,
+  type BioLabCraftSession,
   type CraftedRemedyItem,
   type GardenPodSlot,
 } from './bioLabData';
@@ -12,17 +15,23 @@ import type { WorkshopMaterials } from './materials';
 
 export type BioLabTargetKind =
   | 'mixing_bench'
+  | 'ingredient'
   | 'kitchen_door'
   | 'garden_door'
   | 'compost_door'
   | null;
 
-export type BioLabAnchorKey = Exclude<BioLabTargetKind, null>;
+export type BioLabAnchorKey =
+  | 'mixing_bench'
+  | 'kitchen_door'
+  | 'garden_door'
+  | 'compost_door';
 
 export interface BioLabRoomHandle {
   group: THREE.Group;
   colliders: AABB[];
   anchors: Record<BioLabAnchorKey, THREE.Vector3>;
+  ingredientPositions: Record<BioIngredientId, THREE.Vector3>;
   interactableObjects: THREE.Object3D[];
   setDoorOpenFactors: (
     kitchenOpen: number,
@@ -32,8 +41,10 @@ export interface BioLabRoomHandle {
   setBioLabState: (
     pods: GardenPodSlot[],
     craftedRemedy: CraftedRemedyItem | null,
-    unlockedRemedies: BioAlertType[]
+    unlockedRemedies: BioAlertType[],
+    craftSession?: BioLabCraftSession | null
   ) => void;
+  triggerBrewAnimation: () => void;
   update: (time: number) => void;
   dispose: () => void;
 }
@@ -59,6 +70,33 @@ function createBioLabSignTexture(
   ctx.fillStyle = '#f8fafc';
   ctx.font = 'bold 34px system-ui, -apple-system, sans-serif';
   ctx.fillText(title, 256, 112);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createIngredientPlaqueTexture(
+  name: string,
+  swatchHex: string
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 80;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, 256, 80);
+  ctx.strokeStyle = swatchHex;
+  ctx.lineWidth = 5;
+  ctx.strokeRect(4, 4, 248, 72);
+  ctx.fillStyle = swatchHex;
+  ctx.beginPath();
+  ctx.arc(24, 40, 10, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 22px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(name.slice(0, 18), 44, 41);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -113,6 +151,15 @@ export function buildBioLabRoom(
     opacity: 0.72,
     side: THREE.DoubleSide,
   });
+  const bowlLiquidMat = new THREE.MeshStandardMaterial({
+    color: 0x10b981,
+    emissive: 0x059669,
+    emissiveIntensity: 0.55,
+    roughness: 0.2,
+    metalness: 0.1,
+    transparent: true,
+    opacity: 0.9,
+  });
   const craftedGlowMat = new THREE.MeshStandardMaterial({
     color: 0x34d399,
     emissive: 0x10b981,
@@ -130,6 +177,7 @@ export function buildBioLabRoom(
     shelfDeckMat,
     glassJarMat,
     bioBenchBeaconMat,
+    bowlLiquidMat,
     craftedGlowMat,
     hitboxMat
   );
@@ -189,15 +237,15 @@ export function buildBioLabRoom(
   // Wall Banner above North Rack
   const labBannerTex = createBioLabSignTexture(
     'DOOR 5 · NATURAL BIO LAB',
-    'DIY BUG SPRAYER · TEA · MOISTURE LOCK',
+    'FOLLOW GLOWING ORBS → PICK FROM RACKS → MIX',
     '#2dd4bf'
   );
   labBannerTex.anisotropy = maxAnisotropy;
   disposables.push(labBannerTex);
   const labBannerMat = new THREE.MeshBasicMaterial({ map: labBannerTex });
   disposables.push(labBannerMat);
-  const labBanner = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 0.88), labBannerMat);
-  labBanner.position.set(0, 2.82, -6.81);
+  const labBanner = new THREE.Mesh(new THREE.PlaneGeometry(3.8, 0.9), labBannerMat);
+  labBanner.position.set(0, 2.86, -6.81);
   group.add(labBanner);
 
   // 2. South Wall Walk-Through Doors: Door 1 Kitchen (-3.8), Door 2 Garden (0), Door 3 Compost (+3.8)
@@ -294,7 +342,7 @@ export function buildBioLabRoom(
     0xfbbf24
   );
 
-  // 3. Central Bio Lab Mixing Bench (x = 0, z = -1.2) — Selection-Based Interaction Point
+  // 3. Central Bio Lab Mixing Bench (x = 0, z = -1.2) — Staged Ingredients + Mixing Bowl
   const benchGroup = new THREE.Group();
   benchGroup.position.set(0, 0, -1.2);
   group.add(benchGroup);
@@ -312,21 +360,74 @@ export function buildBioLabRoom(
   benchTop.receiveShadow = true;
   benchGroup.add(benchTop);
 
-  // Mixing flasks, mortar & pestle, digital scale on top of the bench
-  const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.12, 0.12, 18), mats.pvcMat);
-  bowl.position.set(0, 0.96, 0);
+  // Mixing bowl + dynamic rising liquid surface
+  const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.14, 0.14, 20), mats.pvcMat);
+  bowl.position.set(0, 0.97, 0);
   benchGroup.add(bowl);
 
+  const bowlLiquid = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.19, 0.17, 0.06, 18),
+    bowlLiquidMat
+  );
+  bowlLiquid.position.set(0, 0.99, 0);
+  bowlLiquid.visible = false;
+  benchGroup.add(bowlLiquid);
+
+  // Swirling stirrer spoon / pipette shown during brew animation
+  const stirRod = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.012, 0.012, 0.28, 8),
+    mats.stainlessMat
+  );
+  stirRod.position.set(0.06, 1.08, 0);
+  stirRod.rotation.z = 0.26;
+  stirRod.visible = false;
+  benchGroup.add(stirRod);
+
   const flask1 = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.08, 0.22, 14), glassJarMat);
-  flask1.position.set(-0.62, 1.01, -0.15);
+  flask1.position.set(-0.78, 1.01, -0.2);
   benchGroup.add(flask1);
   const flask2 = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.075, 0.2, 14), glassJarMat);
-  flask2.position.set(-0.42, 1.0, 0.12);
+  flask2.position.set(-0.58, 1.0, 0.18);
   benchGroup.add(flask2);
+
+  // Staged ingredient vials/samples placed around the central mixing bowl when picked from Racks 1-3
+  const stagedBenchSamples = new Map<BioIngredientId, THREE.Group>();
+  BIO_INGREDIENTS.forEach((ing, idx) => {
+    const sampleGrp = new THREE.Group();
+    const angle = (idx / BIO_INGREDIENTS.length) * Math.PI * 1.4 - Math.PI * 0.7;
+    const radius = 0.44;
+    sampleGrp.position.set(Math.sin(angle) * radius - 0.12, 0.9, Math.cos(angle) * radius * 0.78);
+    sampleGrp.visible = false;
+
+    const sampleMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(ing.swatchHex),
+      emissive: new THREE.Color(ing.swatchHex),
+      emissiveIntensity: 0.28,
+      roughness: 0.35,
+    });
+    disposables.push(sampleMat);
+
+    const sampleCup = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.048, 0.042, 0.09, 12),
+      sampleMat
+    );
+    sampleCup.position.y = 0.045;
+    sampleGrp.add(sampleCup);
+
+    const sampleRim = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.052, 0.052, 0.015, 12),
+      mats.pvcMat
+    );
+    sampleRim.position.y = 0.095;
+    sampleGrp.add(sampleRim);
+
+    benchGroup.add(sampleGrp);
+    stagedBenchSamples.set(ing.id, sampleGrp);
+  });
 
   // Crafted Remedy & DIY Bug Sprayer Bottle on Bench (glows bright emerald when crafted/unlocked!)
   const craftedDisplayGroup = new THREE.Group();
-  craftedDisplayGroup.position.set(0.58, 0.9, 0.05);
+  craftedDisplayGroup.position.set(0.68, 0.9, 0.05);
   benchGroup.add(craftedDisplayGroup);
 
   const sprayerBody = new THREE.Mesh(
@@ -344,18 +445,18 @@ export function buildBioLabRoom(
 
   const benchSignTex = createBioLabSignTexture(
     'MIXING BENCH · CRAFT',
-    'PRESS E OR TAP TO SELECT RECIPE',
+    'STAGE INGREDIENTS → TAP OR PRESS E TO MIX',
     '#2dd4bf'
   );
   benchSignTex.anisotropy = maxAnisotropy;
   disposables.push(benchSignTex);
   const benchSignMat = new THREE.MeshBasicMaterial({ map: benchSignTex });
   disposables.push(benchSignMat);
-  const benchSign = new THREE.Mesh(new THREE.PlaneGeometry(1.48, 0.42), benchSignMat);
+  const benchSign = new THREE.Mesh(new THREE.PlaneGeometry(1.56, 0.44), benchSignMat);
   benchSign.position.set(0, 0.5, 0.64);
   benchGroup.add(benchSign);
 
-  const benchBeacon = new THREE.Mesh(new THREE.RingGeometry(1.55, 1.66, 36), bioBenchBeaconMat);
+  const benchBeacon = new THREE.Mesh(new THREE.RingGeometry(1.55, 1.68, 36), bioBenchBeaconMat);
   benchBeacon.rotation.x = -Math.PI * 0.5;
   benchBeacon.position.set(0, 0.015, 0);
   benchGroup.add(benchBeacon);
@@ -366,8 +467,20 @@ export function buildBioLabRoom(
   benchGroup.add(benchHitbox);
   interactableObjects.push(benchHitbox);
 
-  // 4. Organized Ingredient Shelves (West, North, East) + Pulsing 3D Glowing Orbs per Ingredient
-  const ingredientOrbMeshes = new Map<BioIngredientId, { orb: THREE.Mesh; mat: THREE.MeshBasicMaterial }>();
+  // 4. Organized Ingredient Shelves (Rack 1 West, Rack 2 North, Rack 3 East) + Individual Jar Hitboxes & Step Orbs
+  interface JarOrbEntry {
+    orb: THREE.Mesh;
+    mat: THREE.MeshBasicMaterial;
+    haloRing: THREE.Mesh;
+    haloMat: THREE.MeshBasicMaterial;
+    contents: THREE.Mesh;
+    collectedBadge: THREE.Mesh;
+    baseColorHex: number;
+  }
+
+  const ingredientOrbMeshes = new Map<BioIngredientId, JarOrbEntry>();
+  const ingredientPositions = {} as Record<BioIngredientId, THREE.Vector3>;
+  const yAxis = new THREE.Vector3(0, 1, 0);
 
   const shelfZones: Array<{
     shelfKey: 'botanical' | 'liquid' | 'shield';
@@ -379,7 +492,7 @@ export function buildBioLabRoom(
   }> = [
     {
       shelfKey: 'botanical',
-      title: 'BOTANICAL ACTIVES',
+      title: 'RACK 1 · BOTANICAL ACTIVES',
       accentHex: '#f87171',
       pos: [-5.55, 0, -1.2],
       rotY: Math.PI * 0.5,
@@ -387,7 +500,7 @@ export function buildBioLabRoom(
     },
     {
       shelfKey: 'liquid',
-      title: 'CARRIERS & SURFACTANTS',
+      title: 'RACK 2 · CARRIERS & SURFACTANTS',
       accentHex: '#38bdf8',
       pos: [0, 0, -5.65],
       rotY: 0,
@@ -395,7 +508,7 @@ export function buildBioLabRoom(
     },
     {
       shelfKey: 'shield',
-      title: 'MOISTURE SHIELDS',
+      title: 'RACK 3 · MOISTURE SHIELDS',
       accentHex: '#fbbf24',
       pos: [5.55, 0, -1.2],
       rotY: -Math.PI * 0.5,
@@ -433,13 +546,13 @@ export function buildBioLabRoom(
     });
 
     // Rack Header Plaque
-    const rTex = createBioLabSignTexture(sz.title, 'TAP TO MIX IN BIO LAB', sz.accentHex);
+    const rTex = createBioLabSignTexture(sz.title, 'FOLLOW GLOWING ORBS · TAP OR E', sz.accentHex);
     rTex.anisotropy = maxAnisotropy;
     disposables.push(rTex);
     const rMat = new THREE.MeshBasicMaterial({ map: rTex });
     disposables.push(rMat);
-    const rSign = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 0.52), rMat);
-    rSign.position.set(0, 2.26, 0.28);
+    const rSign = new THREE.Mesh(new THREE.PlaneGeometry(2.35, 0.54), rMat);
+    rSign.position.set(0, 2.28, 0.28);
     rackGrp.add(rSign);
 
     const shelfItems = BIO_INGREDIENTS.filter((ing) => ing.shelf === sz.shelfKey);
@@ -447,11 +560,17 @@ export function buildBioLabRoom(
       const xOff =
         shelfItems.length === 1
           ? 0
-          : (idx - (shelfItems.length - 1) / 2) * (shelfItems.length === 4 ? 0.84 : 1.05);
+          : (idx - (shelfItems.length - 1) / 2) * (shelfItems.length === 4 ? 0.84 : 1.08);
 
       const jarGroup = new THREE.Group();
       jarGroup.position.set(xOff, 1.505, 0);
       rackGrp.add(jarGroup);
+
+      // Compute world position inside the Bio Lab room for proximity & aiming checks
+      const worldPos = new THREE.Vector3(xOff, 1.65, 0)
+        .applyAxisAngle(yAxis, sz.rotY)
+        .add(rackGrp.position);
+      ingredientPositions[ing.id] = worldPos;
 
       const swatchMat = new THREE.MeshStandardMaterial({
         color: new THREE.Color(ing.swatchHex),
@@ -473,72 +592,233 @@ export function buildBioLabRoom(
       lid.position.y = 0.33;
       jarGroup.add(lid);
 
-      // Pulsing Glowing Indicator Orb above ingredient (active when matching an alert recipe)
-      const orbMat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(ing.swatchHex),
+      // Crisp Name Plaque on the front edge of the shelf under each jar
+      const pTex = createIngredientPlaqueTexture(ing.name, ing.swatchHex);
+      pTex.anisotropy = maxAnisotropy;
+      disposables.push(pTex);
+      const pMat = new THREE.MeshBasicMaterial({ map: pTex });
+      disposables.push(pMat);
+      const plaque = new THREE.Mesh(new THREE.PlaneGeometry(0.68, 0.21), pMat);
+      plaque.position.set(0, -0.05, 0.345);
+      plaque.rotation.x = -0.22;
+      jarGroup.add(plaque);
+
+      // Shelf Halo Ring beneath jar (lights up gold/emerald for the NEXT step's orb)
+      const haloMat = new THREE.MeshBasicMaterial({
+        color: 0x34d399,
         transparent: true,
-        opacity: 0.92,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+      });
+      disposables.push(haloMat);
+      const haloRing = new THREE.Mesh(new THREE.RingGeometry(0.16, 0.24, 24), haloMat);
+      haloRing.rotation.x = -Math.PI * 0.5;
+      haloRing.position.set(0, 0.008, 0);
+      haloRing.visible = false;
+      jarGroup.add(haloRing);
+
+      // Collected checkmark / glowing cap disc
+      const badgeMat = new THREE.MeshBasicMaterial({
+        color: 0x10b981,
+        side: THREE.DoubleSide,
+      });
+      disposables.push(badgeMat);
+      const collectedBadge = new THREE.Mesh(new THREE.CircleGeometry(0.08, 16), badgeMat);
+      collectedBadge.rotation.x = -Math.PI * 0.5;
+      collectedBadge.position.set(0, 0.356, 0);
+      collectedBadge.visible = false;
+      jarGroup.add(collectedBadge);
+
+      // Pulsing Glowing Indicator Orb above ingredient
+      const baseColor = new THREE.Color(ing.swatchHex);
+      const orbMat = new THREE.MeshBasicMaterial({
+        color: baseColor,
+        transparent: true,
+        opacity: 0.94,
       });
       disposables.push(orbMat);
-      const orb = new THREE.Mesh(new THREE.SphereGeometry(0.085, 14, 12), orbMat);
-      orb.position.set(0, 0.5, 0);
+      const orb = new THREE.Mesh(new THREE.SphereGeometry(0.095, 16, 14), orbMat);
+      orb.position.set(0, 0.54, 0);
       orb.visible = false;
       jarGroup.add(orb);
-      ingredientOrbMeshes.set(ing.id, { orb, mat: orbMat });
-    });
 
-    // Clickable hitbox for shelf opens Bio Lab selection UI
-    const rackHit = new THREE.Mesh(new THREE.BoxGeometry(3.5, 2.2, 0.85), hitboxMat);
-    rackHit.position.set(0, 1.1, 0);
-    rackHit.userData.bioLabTarget = 'mixing_bench';
-    rackGrp.add(rackHit);
-    interactableObjects.push(rackHit);
+      // Individual Clickable/Aimable Jar Hitbox
+      const jarHit = new THREE.Mesh(new THREE.BoxGeometry(0.68, 1.1, 0.72), hitboxMat);
+      jarHit.position.set(0, 0.3, 0.06);
+      jarHit.userData.bioLabTarget = 'ingredient';
+      jarHit.userData.ingredientId = ing.id;
+      jarGroup.add(jarHit);
+      interactableObjects.push(jarHit);
+
+      ingredientOrbMeshes.set(ing.id, {
+        orb,
+        mat: orbMat,
+        haloRing,
+        haloMat,
+        contents,
+        collectedBadge,
+        baseColorHex: baseColor.getHex(),
+      });
+    });
   });
 
   // State tracking for animations
-  let activeAlertIngredientIds = new Set<BioIngredientId>();
+  let neededRemainingIds = new Set<BioIngredientId>();
+  let nextStepIngredientId: BioIngredientId | null = null;
+  let collectedIngredientIds = new Set<BioIngredientId>();
+  let readyToMix = false;
   let hasAnyCraftedOrUnlocked = false;
+  let brewAnimUntil = -1;
+
+  // Pre-allocated color accumulators for update / setBioLabState (zero GC in loop)
+  const goldColor = new THREE.Color(0xfacc15);
+  const emeraldColor = new THREE.Color(0x34d399);
+  const tealColor = new THREE.Color(0x2dd4bf);
+  const tempColor = new THREE.Color();
 
   const setBioLabState = (
     pods: GardenPodSlot[],
     craftedRemedy: CraftedRemedyItem | null,
-    unlockedRemedies: BioAlertType[]
+    unlockedRemedies: BioAlertType[],
+    craftSession?: BioLabCraftSession | null
   ) => {
-    const needed = new Set<BioIngredientId>();
-    pods.forEach((pod) => {
-      if (pod.activeAlert) {
-        const recipe = BIO_RECIPES[pod.activeAlert.alertType];
-        recipe?.ingredients.forEach((id) => needed.add(id));
-      }
-    });
-    activeAlertIngredientIds = needed;
+    const remaining = new Set<BioIngredientId>();
+    const collected = new Set<BioIngredientId>();
+    let nextId: BioIngredientId | null = null;
+
+    if (craftSession) {
+      craftSession.collectedIngredients.forEach((id) => collected.add(id));
+      const recipe = BIO_RECIPES[craftSession.recipeType];
+      recipe?.ingredients.forEach((id) => {
+        if (!collected.has(id)) {
+          remaining.add(id);
+        }
+      });
+      nextId = getNextRequiredIngredient(craftSession);
+      readyToMix = isCraftSessionReadyToMix(craftSession);
+    } else {
+      pods.forEach((pod) => {
+        if (pod.activeAlert) {
+          const recipe = BIO_RECIPES[pod.activeAlert.alertType];
+          recipe?.ingredients.forEach((id) => {
+            remaining.add(id);
+            if (!nextId) nextId = id;
+          });
+        }
+      });
+      readyToMix = false;
+    }
+
+    neededRemainingIds = remaining;
+    nextStepIngredientId = nextId;
+    collectedIngredientIds = collected;
     hasAnyCraftedOrUnlocked = Boolean(craftedRemedy) || unlockedRemedies.length > 0;
     craftedDisplayGroup.visible = true;
     craftedGlowMat.emissiveIntensity = hasAnyCraftedOrUnlocked ? 1.45 : 0.15;
 
-    ingredientOrbMeshes.forEach(({ orb }, id) => {
-      orb.visible = needed.has(id);
+    // Update jars, orbs, halos, and staged samples on bench
+    ingredientOrbMeshes.forEach((entry, id) => {
+      const isCollected = collected.has(id);
+      const isRemaining = remaining.has(id);
+      const isNext = id === nextId;
+
+      entry.orb.visible = isRemaining;
+      entry.haloRing.visible = isRemaining;
+      entry.collectedBadge.visible = isCollected;
+      entry.contents.scale.y = isCollected ? 0.65 : 1;
+      entry.contents.position.y = isCollected ? 0.08 : 0.12;
+
+      if (isNext) {
+        entry.mat.color.copy(goldColor);
+        entry.haloMat.color.copy(goldColor);
+      } else {
+        entry.mat.color.setHex(entry.baseColorHex);
+        entry.haloMat.color.copy(emeraldColor);
+      }
+
+      const benchSample = stagedBenchSamples.get(id);
+      if (benchSample) {
+        benchSample.visible = isCollected;
+      }
     });
+
+    // Update central mixing bowl liquid fill based on staged ingredients
+    if (collected.size > 0) {
+      bowlLiquid.visible = true;
+      let rSum = 0;
+      let gSum = 0;
+      let bSum = 0;
+      let count = 0;
+      BIO_INGREDIENTS.forEach((ing) => {
+        if (collected.has(ing.id)) {
+          tempColor.set(ing.swatchHex);
+          rSum += tempColor.r;
+          gSum += tempColor.g;
+          bSum += tempColor.b;
+          count += 1;
+        }
+      });
+      if (count > 0) {
+        bowlLiquidMat.color.setRGB(rSum / count, gSum / count, bSum / count);
+        bowlLiquidMat.emissive.setRGB((rSum / count) * 0.55, (gSum / count) * 0.55, (bSum / count) * 0.55);
+      }
+      bowlLiquid.position.y = 0.96 + Math.min(3, collected.size) * 0.015;
+    } else {
+      bowlLiquid.visible = false;
+    }
+
+    bioBenchBeaconMat.color.copy(readyToMix ? goldColor : tealColor);
+  };
+
+  let latestWorldTime = 0;
+  const triggerBrewAnimation = () => {
+    brewAnimUntil = latestWorldTime + 1.35;
   };
 
   const update = (time: number) => {
-    const benchPulse = 1 + Math.sin(time * 3.4) * 0.03;
+    latestWorldTime = time;
+    const isBrewing = time < brewAnimUntil;
+
+    const benchPulse = readyToMix
+      ? 1 + Math.sin(time * 5.4) * 0.07
+      : 1 + Math.sin(time * 3.4) * 0.03;
     benchBeacon.scale.set(benchPulse, benchPulse, 1);
 
-    if (hasAnyCraftedOrUnlocked) {
-      craftedGlowMat.emissiveIntensity = 1.1 + Math.sin(time * 4.5) * 0.45;
-      craftedDisplayGroup.position.y = 0.9 + Math.sin(time * 2.4) * 0.015;
+    if (isBrewing) {
+      stirRod.visible = true;
+      stirRod.position.x = Math.cos(time * 14) * 0.08;
+      stirRod.position.z = Math.sin(time * 14) * 0.08;
+      stirRod.rotation.y = time * 12;
+      bowlLiquid.visible = true;
+      bowlLiquid.rotation.y = time * 9;
+      bowlLiquid.scale.setScalar(1 + Math.sin(time * 16) * 0.06);
+      craftedDisplayGroup.position.y = 0.95 + Math.abs(Math.sin(time * 8)) * 0.05;
+      craftedGlowMat.emissiveIntensity = 2.0;
     } else {
-      craftedGlowMat.emissiveIntensity = 0.12;
-      craftedDisplayGroup.position.y = 0.9;
+      stirRod.visible = false;
+      bowlLiquid.scale.setScalar(1);
+      if (hasAnyCraftedOrUnlocked) {
+        craftedGlowMat.emissiveIntensity = 1.1 + Math.sin(time * 4.5) * 0.45;
+        craftedDisplayGroup.position.y = 0.9 + Math.sin(time * 2.4) * 0.015;
+      } else {
+        craftedGlowMat.emissiveIntensity = 0.12;
+        craftedDisplayGroup.position.y = 0.9;
+      }
     }
 
-    ingredientOrbMeshes.forEach(({ orb, mat }, id) => {
-      if (!activeAlertIngredientIds.has(id)) return;
-      const s = 1 + Math.sin(time * 5.2 + id.length) * 0.22;
-      orb.scale.setScalar(s);
-      orb.position.y = 0.5 + Math.sin(time * 3.6 + id.length) * 0.04;
-      mat.opacity = 0.72 + Math.sin(time * 5.2) * 0.26;
+    ingredientOrbMeshes.forEach((entry, id) => {
+      if (!neededRemainingIds.has(id)) return;
+      const isNext = id === nextStepIngredientId;
+      const speed = isNext ? 6.4 : 4.2;
+      const baseScale = isNext ? 1.24 : 0.88;
+      const s = baseScale + Math.sin(time * speed + id.length) * (isNext ? 0.24 : 0.14);
+      entry.orb.scale.setScalar(s);
+      entry.orb.position.y = (isNext ? 0.58 : 0.5) + Math.sin(time * 3.8 + id.length) * 0.045;
+      entry.mat.opacity = isNext ? 0.96 : 0.62 + Math.sin(time * 4.2) * 0.2;
+
+      const hScale = isNext ? 1.12 + Math.sin(time * 6) * 0.16 : 0.95;
+      entry.haloRing.scale.set(hScale, hScale, 1);
+      entry.haloMat.opacity = isNext ? 0.88 : 0.35;
     });
   };
 
@@ -570,9 +850,11 @@ export function buildBioLabRoom(
       garden_door: new THREE.Vector3(0, 0, 6.28),
       compost_door: new THREE.Vector3(3.8, 0, 6.28),
     },
+    ingredientPositions,
     interactableObjects,
     setDoorOpenFactors,
     setBioLabState,
+    triggerBrewAnimation,
     update,
     dispose,
   };

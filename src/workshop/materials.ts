@@ -519,7 +519,7 @@ export function createWorkshopMaterials(renderer: THREE.WebGLRenderer): Workshop
     roughness: 0.12,
     metalness: 0.0,
     transparent: true,
-    opacity: 0.24,
+    opacity: 0.16,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
@@ -576,15 +576,15 @@ export function createWorkshopMaterials(renderer: THREE.WebGLRenderer): Workshop
   });
 
   const wickDryMat = new THREE.MeshStandardMaterial({
-    color: 0xebe6d8,
+    color: 0xf6f2e8,
     roughness: 0.9,
     metalness: 0.0,
   });
 
   const wickWetMat = new THREE.MeshStandardMaterial({
-    color: 0x73b6de,
-    emissive: 0x11496b,
-    emissiveIntensity: 0.35,
+    color: 0xf1f5f9,
+    emissive: 0x335c75,
+    emissiveIntensity: 0.14,
     roughness: 0.55,
     metalness: 0.02,
   });

@@ -16,8 +16,10 @@ import {
   BIO_RECIPES,
   STRUCTURE_LABELS,
   getIngredientById,
+  getNextRequiredIngredient,
   type BioAlertType,
   type BioIngredientId,
+  type BioLabCraftSession,
   type CraftedRemedyItem,
   type CrisisWindowStatus,
   type GardenPodSlot,
@@ -31,6 +33,11 @@ interface BioLabModalProps {
   unlockedRemedies: BioAlertType[];
   crisisStatus: CrisisWindowStatus;
   profESpeaking: boolean;
+  craftSession?: BioLabCraftSession;
+  onSelectRecipe?: (alertType: BioAlertType) => void;
+  onToggleIngredient?: (id: BioIngredientId) => void;
+  onSelectTargetPod?: (podIndex: 0 | 1 | 2 | null) => void;
+  onClearCollected?: () => void;
   onClose: () => void;
   onHudGuidance: (text: string) => void;
   onReplayVoiceover?: () => void;
@@ -60,6 +67,11 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
   unlockedRemedies,
   crisisStatus,
   profESpeaking,
+  craftSession,
+  onSelectRecipe,
+  onToggleIngredient,
+  onSelectTargetPod,
+  onClearCollected,
   onClose,
   onHudGuidance,
   onReplayVoiceover,
@@ -77,31 +89,44 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
     [occupiedPods]
   );
 
-  const [selectedPodIndex, setSelectedPodIndex] = useState<0 | 1 | 2 | null>(null);
-  const [selectedRecipeType, setSelectedRecipeType] = useState<BioAlertType>('pest_chewing');
-  const [trayIngredients, setTrayIngredients] = useState<BioIngredientId[]>([]);
+  const [localPodIndex, setLocalPodIndex] = useState<0 | 1 | 2 | null>(null);
+  const [localRecipeType, setLocalRecipeType] = useState<BioAlertType>('pest_chewing');
+  const [localTrayIngredients, setLocalTrayIngredients] = useState<BioIngredientId[]>([]);
+
+  const isControlled = Boolean(craftSession);
+  const selectedPodIndex = craftSession ? craftSession.targetPodIndex : localPodIndex;
+  const selectedRecipeType = craftSession ? craftSession.recipeType : localRecipeType;
+  const trayIngredients = craftSession ? craftSession.collectedIngredients : localTrayIngredients;
+
+  const setSelectedPodIndex = (podIdx: 0 | 1 | 2 | null) => {
+    if (onSelectTargetPod) {
+      onSelectTargetPod(podIdx);
+    } else {
+      setLocalPodIndex(podIdx);
+    }
+  };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || isControlled) return;
     const primaryAlertPod = alertedPods[0] ?? occupiedPods[0] ?? null;
     if (primaryAlertPod) {
-      setSelectedPodIndex(primaryAlertPod.podIndex);
+      setLocalPodIndex(primaryAlertPod.podIndex);
       if (primaryAlertPod.activeAlert) {
-        setSelectedRecipeType(primaryAlertPod.activeAlert.alertType);
+        setLocalRecipeType(primaryAlertPod.activeAlert.alertType);
       }
     } else {
-      setSelectedPodIndex(null);
+      setLocalPodIndex(null);
     }
-    setTrayIngredients([]);
-  }, [open, alertedPods.length, occupiedPods.length]);
+    setLocalTrayIngredients([]);
+  }, [open, isControlled, alertedPods.length, occupiedPods.length]);
 
   useEffect(() => {
-    if (!open || selectedPodIndex === null) return;
+    if (!open || isControlled || selectedPodIndex === null) return;
     const currentPod = pods.find((p) => p.podIndex === selectedPodIndex);
     if (currentPod?.activeAlert) {
-      setSelectedRecipeType(currentPod.activeAlert.alertType);
+      setLocalRecipeType(currentPod.activeAlert.alertType);
     }
-  }, [open, selectedPodIndex, pods]);
+  }, [open, isControlled, selectedPodIndex, pods]);
 
   if (!open) return null;
 
@@ -112,12 +137,14 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
   const activeAlertOnTarget = targetPod?.activeAlert ?? null;
   const activeAlertAnywhere = alertedPods[0] ?? null;
 
-  // Determine which recipe should show guided glowing orbs when an alert is active
-  const guidedRecipe: typeof BIO_RECIPES[BioAlertType] | null = activeAlertOnTarget
-    ? BIO_RECIPES[activeAlertOnTarget.alertType]
-    : activeAlertAnywhere?.activeAlert
-      ? BIO_RECIPES[activeAlertAnywhere.activeAlert.alertType]
-      : null;
+  // Determine which recipe should show guided glowing orbs
+  const guidedRecipe: typeof BIO_RECIPES[BioAlertType] | null = isControlled
+    ? BIO_RECIPES[selectedRecipeType]
+    : activeAlertOnTarget
+      ? BIO_RECIPES[activeAlertOnTarget.alertType]
+      : activeAlertAnywhere?.activeAlert
+        ? BIO_RECIPES[activeAlertAnywhere.activeAlert.alertType]
+        : null;
 
   const activeRecipe = guidedRecipe ?? BIO_RECIPES[selectedRecipeType];
   const traySet = new Set(trayIngredients);
@@ -125,18 +152,27 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
   const hasAllRequired = activeRecipe.ingredients.every((id) => traySet.has(id));
   const hasExtraIngredients = trayIngredients.some((id) => !requiredSet.has(id));
   const canCraft = Boolean(hasAllRequired && !hasExtraIngredients);
+  const nextRequiredId = getNextRequiredIngredient({
+    recipeType: activeRecipe.alertType,
+    collectedIngredients: trayIngredients,
+    targetPodIndex: selectedPodIndex,
+  });
 
   const targetCrop = getCropById(targetPod?.cropId ?? null);
   const targetStructLabel =
     targetPod?.structureType ? STRUCTURE_LABELS[targetPod.structureType] : 'All Pods & PVC Racks';
 
   const handleToggleIngredient = (id: BioIngredientId) => {
+    if (onToggleIngredient) {
+      onToggleIngredient(id);
+      return;
+    }
     const ingDef = getIngredientById(id);
     const exists = traySet.has(id);
     const next = exists
       ? trayIngredients.filter((item) => item !== id)
       : [...trayIngredients, id];
-    setTrayIngredients(next);
+    setLocalTrayIngredients(next);
 
     if (!exists) {
       const recipeNote = activeRecipe.ingredientGuidance[id];
@@ -148,8 +184,20 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
   };
 
   const handleSelectRecipeCard = (alertType: BioAlertType) => {
-    setSelectedRecipeType(alertType);
+    if (onSelectRecipe) {
+      onSelectRecipe(alertType);
+    } else {
+      setLocalRecipeType(alertType);
+    }
     onHudGuidance(BIO_RECIPES[alertType].hudSummary);
+  };
+
+  const handleClearTray = () => {
+    if (onClearCollected) {
+      onClearCollected();
+    } else {
+      setLocalTrayIngredients([]);
+    }
   };
 
   return (
@@ -259,6 +307,7 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
                           guidedRecipe && guidedRecipe.ingredients.includes(ing.id)
                         );
                         const showOrb = isRequiredForGuided && !inTray;
+                        const isNextOrb = ing.id === nextRequiredId;
 
                         return (
                           <button
@@ -268,16 +317,20 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
                             className={`relative text-left rounded-xl border p-2.5 transition-all cursor-pointer ${
                               inTray
                                 ? 'bg-emerald-950/65 border-emerald-400 text-white'
-                                : showOrb
-                                  ? 'bg-slate-950 border-emerald-400/80 text-white'
-                                  : 'bg-slate-950/90 border-slate-800 hover:border-slate-600 text-slate-200'
+                                : isNextOrb
+                                  ? 'bg-slate-950 border-amber-400 text-white'
+                                  : showOrb
+                                    ? 'bg-slate-950 border-emerald-400/80 text-white'
+                                    : 'bg-slate-950/90 border-slate-800 hover:border-slate-600 text-slate-200'
                             }`}
                           >
                             {/* Guided Pulsing Glowing Orb Indicator */}
                             {showOrb && (
                               <span
-                                aria-label="Required ingredient orb"
-                                className="animate-bio-orb absolute -top-2 -right-2 w-5 h-5 rounded-full bg-emerald-400 border-2 border-white flex items-center justify-center z-10"
+                                aria-label={isNextOrb ? 'Next step orb' : 'Required ingredient orb'}
+                                className={`animate-bio-orb absolute -top-2 -right-2 w-5 h-5 rounded-full border-2 border-white flex items-center justify-center z-10 ${
+                                  isNextOrb ? 'bg-amber-400' : 'bg-emerald-400'
+                                }`}
                               >
                                 <span className="w-1.5 h-1.5 rounded-full bg-slate-950" />
                               </span>
@@ -403,7 +456,7 @@ export const BioLabModal: React.FC<BioLabModalProps> = ({
                 {trayIngredients.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => setTrayIngredients([])}
+                    onClick={handleClearTray}
                     className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-white cursor-pointer"
                   >
                     <Trash2 className="w-3 h-3" />

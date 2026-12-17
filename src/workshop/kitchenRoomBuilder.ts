@@ -1274,7 +1274,10 @@ export function buildKitchenWorkshopRoom(
     const isTower = buildOption === 'tower';
     const needFirstStation = step === 'GET_SAW';
     const needDrillStation =
-      step === 'GET_SAW' || step === 'CUT_AND_ASSEMBLE_PVC' || step === 'GET_DRILL';
+      step === 'GET_SAW' ||
+      step === 'CUT_AND_ASSEMBLE_PVC' ||
+      step === 'FIT_END_CAPS' ||
+      step === 'GET_DRILL';
     const needSupplyStation =
       step !== 'THREAD_WICKS_AND_PLANT' &&
       step !== 'FILL_AT_SINK' &&
@@ -1309,8 +1312,10 @@ export function buildKitchenWorkshopRoom(
       ? {
           GET_SAW: 'tower_base_station',
           CUT_AND_ASSEMBLE_PVC: 'tower_workbench',
+          FIT_END_CAPS: 'tower_workbench',
           GET_DRILL: 'tower_drill_station',
           DRILL_PORTS: 'tower_workbench',
+          INSERT_NET_CUPS: 'tower_workbench',
           GET_WICKS: 'tower_supply_station',
           THREAD_WICKS_AND_PLANT: 'tower_workbench',
           FILL_AT_SINK: 'sink',
@@ -1320,8 +1325,10 @@ export function buildKitchenWorkshopRoom(
       : {
           GET_SAW: 'saw_station',
           CUT_AND_ASSEMBLE_PVC: 'workbench',
+          FIT_END_CAPS: 'workbench',
           GET_DRILL: 'drill_station',
           DRILL_PORTS: 'workbench',
+          INSERT_NET_CUPS: 'workbench',
           GET_WICKS: 'wick_station',
           THREAD_WICKS_AND_PLANT: 'workbench',
           FILL_AT_SINK: 'sink',
