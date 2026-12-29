@@ -14,6 +14,11 @@ import {
 } from 'lucide-react';
 import { AdminDocumentsModal } from './components/AdminDocumentsModal';
 import { AdminPortal } from './components/AdminPortal';
+import { BadgePortfolioModal, BadgeRevealModal } from './badges/BadgePortfolioUi';
+import {
+  useBadgePortfolio,
+  type BadgeCompletionSnapshot,
+} from './badges/useBadgePortfolio';
 import { BioLabModal } from './components/BioLabModal';
 import {
   CompostStationModal,
@@ -480,6 +485,58 @@ export function App() {
     return () => window.clearInterval(id);
   }, [farmerProfile?.farmerKey, systemConfig.competitionTimerEnabled]);
 
+  const badgeCompletionSnapshot = useMemo<BadgeCompletionSnapshot | null>(() => {
+    if (!farmerProfile) return null;
+    const builtHorizontalCount = farmerProfile.builtRacks.filter(
+      (b) => b.rackIndex < farmerProfile.rackSize
+    ).length;
+    const builtVerticalCount = farmerProfile.verticalRacks.filter((v) => v.built).length;
+    const placedPodsCount = bioLabState.pods.filter((p) => p.structureType !== null).length;
+    const buildCount = Math.max(builtHorizontalCount, builtVerticalCount, placedPodsCount);
+    const buildDone =
+      farmerProfile.kitchenStep === 'COMPLETE' ||
+      buildCount > 0 ||
+      farmerProfile.tiers.some((t) => t.pipeInstalled);
+    const compostDone =
+      farmerProfile.door3.compostStep >= 6 || farmerProfile.compostCycleCount > 0;
+    const gardenDone = farmerProfile.totalHarvestedCount > 0;
+    const solarDone = farmerProfile.solar.step >= 5;
+    const bioLabDone =
+      bioLabState.unlockedRemedies.length > 0 || bioLabState.craftedRemedy !== null;
+
+    return {
+      buildRoomDone: buildDone,
+      compostDone,
+      gardenDone,
+      solarDone,
+      bioLabDone,
+      buildRoomCount: buildDone ? Math.max(1, buildCount) : 0,
+      compostCount: compostDone ? Math.max(1, farmerProfile.compostCycleCount) : 0,
+      gardenCount: farmerProfile.totalHarvestedCount,
+      solarCount: solarDone ? Math.max(1, farmerProfile.solar.cleanCount + 1) : 0,
+      bioLabCount: bioLabDone
+        ? Math.max(1, bioLabState.unlockedRemedies.length)
+        : 0,
+    };
+  }, [farmerProfile, bioLabState.pods, bioLabState.unlockedRemedies, bioLabState.craftedRemedy]);
+
+  const badgePortfolio = useBadgePortfolio({
+    farmerKey: farmerProfile?.farmerKey ?? null,
+    snapshot: badgeCompletionSnapshot,
+  });
+
+  const awardBuildRoomBadgeRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    awardBuildRoomBadgeRef.current = () => {
+      const alreadyOwned = Boolean(badgePortfolio.badges.badge_build_room);
+      badgePortfolio.awardBadge('badge_build_room', {
+        reveal: !alreadyOwned,
+        isReplay: alreadyOwned,
+        roomSlug: 'kitchen',
+      });
+    };
+  }, [badgePortfolio.awardBadge, badgePortfolio.badges.badge_build_room]);
+
   const persistProfileUpdate = useCallback(
     (
       updater: (prev: FarmerProfile) => FarmerProfile,
@@ -766,6 +823,7 @@ export function App() {
         }
 
         if (step === 'COMPLETE') {
+          awardBuildRoomBadgeRef.current();
           transferCompletedKitchenBuildRef.current();
         }
       },
@@ -4019,6 +4077,9 @@ export function App() {
               saveInstallBannerDismissed(false);
               setPwaPromptForcedOpen((v) => !v);
             }}
+            earnedBadgeCount={badgePortfolio.earnedCount}
+            totalBadgeCount={badgePortfolio.totalCoreCount}
+            onOpenBadges={() => badgePortfolio.openPortfolio()}
             onLogout={handleLogout}
           />
 
@@ -4896,6 +4957,8 @@ export function App() {
               !docsModalOpen &&
               !leaderboardOpen &&
               !wickModalOpen &&
+              !badgePortfolio.portfolioOpen &&
+              !badgePortfolio.pendingReveal &&
               (pwa.canPromptInstall || (pwa.isIos && !pwa.isStandalone) || !pwa.isOnline))
           }
           canPromptInstall={pwa.canPromptInstall}
@@ -4934,6 +4997,30 @@ export function App() {
             saveInstallBannerDismissed(true);
           }}
         />
+      )}
+
+      {/* Non-Destructive Badges & Portfolio Reveal + Profile Inspection */}
+      {farmerProfile && (
+        <>
+          <BadgeRevealModal
+            badge={badgePortfolio.pendingReveal?.badge ?? null}
+            isFirstUnlock={badgePortfolio.pendingReveal?.isFirstUnlock ?? true}
+            onClose={badgePortfolio.dismissReveal}
+            onViewInProfile={badgePortfolio.viewRevealedInProfile}
+          />
+          <BadgePortfolioModal
+            open={badgePortfolio.portfolioOpen}
+            farmerName={farmerProfile.farmerName}
+            schoolName={farmerProfile.schoolName}
+            grade={farmerProfile.grade}
+            badges={badgePortfolio.badges}
+            earnedBadgesList={badgePortfolio.earnedBadgesList}
+            inspectBadgeId={badgePortfolio.inspectBadgeId}
+            onSelectInspectBadge={badgePortfolio.setInspectBadgeId}
+            onSaveNote={badgePortfolio.updateBadgeNote}
+            onClose={badgePortfolio.closePortfolio}
+          />
+        </>
       )}
     </div>
   );

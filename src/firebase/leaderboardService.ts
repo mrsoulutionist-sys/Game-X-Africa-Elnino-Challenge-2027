@@ -1,14 +1,12 @@
 import {
   collection,
   doc,
-  getDoc,
   limit,
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
-  setDoc,
-  updateDoc,
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
@@ -582,75 +580,91 @@ export async function syncLeaderboardStudent(
   const schoolName = (profile.schoolName || 'Community School').trim().slice(0, 100) || 'Community School';
   const schoolId = normalizeSchoolIdSlug(profile.schoolKey || schoolName);
   const grade = sanitizeGrade(profile.grade);
-  const safeCount = Math.max(0, Math.min(100000, Math.round(profile.totalHarvestedCount)));
-  const safeServings = Math.max(0, Math.min(1000000, Math.round(profile.foodServings)));
-  const safeLitres = Math.max(0, Math.min(1000000, Math.round(profile.litresSaved * 10) / 10));
+  const rawCount = Number.isFinite(profile.totalHarvestedCount) ? profile.totalHarvestedCount : 0;
+  const rawServings = Number.isFinite(profile.foodServings) ? profile.foodServings : 0;
+  const rawLitres = Number.isFinite(profile.litresSaved) ? profile.litresSaved : 0;
+  const rawFloor =
+    typeof options?.harvestUnitsFloor === 'number' && Number.isFinite(options.harvestUnitsFloor)
+      ? options.harvestUnitsFloor
+      : 0;
 
-  let existingUnits = 0;
-  let existingCount = 0;
-  let exists = false;
-  let needsCreatedAt = false;
+  const safeCount = Math.max(0, Math.min(100000, Math.round(rawCount)));
+  const safeServings = Math.max(0, Math.min(1000000, Math.round(rawServings)));
+  const safeLitres = Math.max(0, Math.min(1000000, Math.round(rawLitres * 10) / 10));
+  const safeFloor = Math.max(0, Math.min(100000, Math.round(rawFloor)));
 
+  let opType: OperationType = OperationType.GET;
   try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      exists = true;
-      const d = snap.data() as Record<string, unknown>;
-      needsCreatedAt = !d.createdAt;
-      existingUnits =
-        typeof d.totalHarvestUnits === 'number' ? Math.max(0, Math.round(d.totalHarvestUnits)) : 0;
-      existingCount =
-        typeof d.totalHarvestedCount === 'number'
-          ? Math.max(0, Math.round(d.totalHarvestedCount))
-          : 0;
-    }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.GET, path);
-  }
+    await runTransaction(db, async (tx) => {
+      opType = OperationType.GET;
+      const snap = await tx.get(ref);
 
-  const targetUnits = Math.max(
-    existingUnits,
-    safeCount,
-    Math.round(options?.harvestUnitsFloor ?? 0)
-  );
-  const targetCount = Math.max(existingCount, safeCount);
+      if (snap.exists()) {
+        const d = snap.data() as Record<string, unknown>;
+        const hasValidCreatedAt =
+          d.createdAt !== null &&
+          typeof d.createdAt === 'object' &&
+          'toMillis' in (d.createdAt as Record<string, unknown>);
+        const needsCreatedAt = !hasValidCreatedAt;
+        const existingUnits =
+          typeof d.totalHarvestUnits === 'number' && Number.isFinite(d.totalHarvestUnits)
+            ? Math.max(0, Math.ceil(d.totalHarvestUnits))
+            : 0;
+        const existingCount =
+          typeof d.totalHarvestedCount === 'number' && Number.isFinite(d.totalHarvestedCount)
+            ? Math.max(0, Math.ceil(d.totalHarvestedCount))
+            : 0;
 
-  if (exists) {
-    try {
-      await updateDoc(ref, {
+        const targetUnits = Math.min(100000, Math.max(existingUnits, safeCount, safeFloor));
+        const targetCount = Math.min(100000, Math.max(existingCount, safeCount));
+
+        const unchanged =
+          !needsCreatedAt &&
+          d.studentName === studentName &&
+          d.schoolId === schoolId &&
+          d.schoolName === schoolName &&
+          d.grade === grade &&
+          d.totalHarvestUnits === targetUnits &&
+          d.totalHarvestedCount === targetCount &&
+          d.foodServings === safeServings &&
+          d.litresSaved === safeLitres;
+        if (unchanged) {
+          return;
+        }
+
+        opType = OperationType.UPDATE;
+        tx.update(ref, {
+          studentName,
+          schoolId,
+          schoolName,
+          grade,
+          totalHarvestUnits: targetUnits,
+          totalHarvestedCount: targetCount,
+          foodServings: safeServings,
+          litresSaved: safeLitres,
+          ...(needsCreatedAt ? { createdAt: serverTimestamp() } : {}),
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      }
+
+      opType = OperationType.CREATE;
+      tx.set(ref, {
+        studentUid,
         studentName,
         schoolId,
         schoolName,
         grade,
-        totalHarvestUnits: Math.min(100000, targetUnits),
-        totalHarvestedCount: Math.min(100000, targetCount),
+        totalHarvestUnits: Math.min(100000, Math.max(safeCount, safeFloor)),
+        totalHarvestedCount: safeCount,
         foodServings: safeServings,
         litresSaved: safeLitres,
-        ...(needsCreatedAt ? { createdAt: serverTimestamp() } : {}),
+        createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, path);
-    }
-    return;
-  }
-
-  try {
-    await setDoc(ref, {
-      studentUid,
-      studentName,
-      schoolId,
-      schoolName,
-      grade,
-      totalHarvestUnits: Math.min(100000, targetUnits),
-      totalHarvestedCount: Math.min(100000, targetCount),
-      foodServings: safeServings,
-      litresSaved: safeLitres,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, path);
+    handleFirestoreError(err, opType, path);
   }
 }
 

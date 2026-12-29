@@ -582,6 +582,53 @@
         }
       },
       "required": ["farmerKey", "slots", "updatedAt"]
+    },
+    "FarmerBadge": {
+      "title": "FarmerBadge",
+      "description": "Idempotent GameX Africa coin badge record earned for completing a room or milestone, including timestamps, completion count, and portfolio evidence notes.",
+      "type": "object",
+      "properties": {
+        "farmerKey": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "badgeId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 62,
+          "pattern": "^badge_[a-z0-9_]+$"
+        },
+        "roomSlug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "firstEarnedAtMs": { "type": "integer" },
+        "lastVerifiedAtMs": { "type": "integer" },
+        "completionCount": { "type": "integer" },
+        "portfolioNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "farmerKey",
+        "badgeId",
+        "roomSlug",
+        "title",
+        "firstEarnedAtMs",
+        "lastVerifiedAtMs",
+        "completionCount",
+        "portfolioNote",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -596,6 +643,12 @@
         "$ref": "#/entities/VerticalRacksDoc"
       },
       "description": "Stores the student's 3 allocated Garden Vertical Tower Rack slots (docId == 'slots') for building up to 3 vertical racks and placing Room 1 vertical towers."
+    },
+    "/farmers/{farmerKey}/badges/{badgeId}": {
+      "schema": {
+        "$ref": "#/entities/FarmerBadge"
+      },
+      "description": "Stores each student's idempotent earned GameX Africa coin badges, first-earned/last-verified timestamps, completion counts, and portfolio evidence notes."
     },
     "/parents/{parentKey}": {
       "schema": {

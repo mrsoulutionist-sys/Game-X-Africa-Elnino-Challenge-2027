@@ -23,6 +23,7 @@ import {
   Layers,
   FlaskConical,
   AlertTriangle,
+  Award,
 } from 'lucide-react';
 import { EinsteinSvgPortrait } from './EinsteinNarrator';
 import { PwaHudButton } from './PwaInstallPrompt';
@@ -114,6 +115,9 @@ interface WorkshopHudProps {
   pwaIsOnline: boolean;
   pwaNotificationPermission: NotificationPermissionState;
   onOpenPwaPrompt: () => void;
+  earnedBadgeCount?: number;
+  totalBadgeCount?: number;
+  onOpenBadges?: () => void;
   onLogout: () => void;
 }
 
@@ -184,6 +188,9 @@ export const WorkshopHud: React.FC<WorkshopHudProps> = ({
   pwaIsOnline,
   pwaNotificationPermission,
   onOpenPwaPrompt,
+  earnedBadgeCount = 0,
+  totalBadgeCount = 5,
+  onOpenBadges,
   onLogout,
 }) => {
   const step = getBuildStepDef(hudState.stepId, hudState.kitchenBuildOption);
@@ -361,6 +368,22 @@ export const WorkshopHud: React.FC<WorkshopHudProps> = ({
               <span className="sm:hidden">Ranks</span>
               <span className="hidden sm:inline">Leaderboard</span>
             </button>
+
+            {onOpenBadges && (
+              <button
+                type="button"
+                onClick={onOpenBadges}
+                title="View Badges & Portfolio"
+                aria-label={`Open Badges and Portfolio (${earnedBadgeCount} of ${totalBadgeCount} earned)`}
+                className="flex items-center gap-1 px-2 py-1.5 sm:px-2.5 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold border transition-colors cursor-pointer bg-slate-950/90 text-amber-200 border-amber-400/40 hover:bg-slate-900 whitespace-nowrap shrink-0"
+              >
+                <Award className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span className="hidden sm:inline">Badges</span>
+                <span className="font-mono text-[10px] tabular-nums text-amber-300">
+                  {earnedBadgeCount}/{totalBadgeCount}
+                </span>
+              </button>
+            )}
 
             <button
               type="button"

@@ -978,6 +978,57 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidFarmerBadgeDoc(data, pathFarmerKey, pathBadgeId) {
+      return data.keys().hasAll([
+          'farmerKey',
+          'badgeId',
+          'roomSlug',
+          'title',
+          'firstEarnedAtMs',
+          'lastVerifiedAtMs',
+          'completionCount',
+          'portfolioNote',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'farmerKey',
+          'badgeId',
+          'roomSlug',
+          'title',
+          'firstEarnedAtMs',
+          'lastVerifiedAtMs',
+          'completionCount',
+          'portfolioNote',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidFarmerKey(data.farmerKey)
+        && data.farmerKey == pathFarmerKey
+        && data.badgeId is string
+        && data.badgeId.size() >= 8
+        && data.badgeId.size() <= 62
+        && data.badgeId.matches('^badge_[a-z0-9_]+$')
+        && data.badgeId == pathBadgeId
+        && data.roomSlug is string
+        && data.roomSlug.size() >= 1
+        && data.roomSlug.size() <= 40
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 60
+        && data.firstEarnedAtMs is int
+        && data.firstEarnedAtMs >= 0
+        && data.lastVerifiedAtMs is int
+        && data.lastVerifiedAtMs >= data.firstEarnedAtMs
+        && data.completionCount is int
+        && data.completionCount >= 1
+        && data.completionCount <= 100000
+        && data.portfolioNote is string
+        && data.portfolioNote.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidLeaderboardStudentDoc(data, pathUid) {
       return data.keys().hasAll([
           'studentUid',
@@ -1194,6 +1245,43 @@ service cloud.firestore {
             || (!('createdAt' in existing()) && incoming().createdAt == request.time)
           )
           && incoming().updatedAt == request.time;
+        allow delete: if false;
+      }
+
+      // Earned GameX Africa milestone badges & portfolio evidence notes
+      match /badges/{badgeId} {
+        allow get: if isValidFarmerKey(farmerKey)
+          && badgeId is string
+          && badgeId.matches('^badge_[a-z0-9_]{2,56}$')
+          && exists(/databases/$(database)/documents/farmers/$(farmerKey));
+        allow list: if isValidFarmerKey(farmerKey)
+          && exists(/databases/$(database)/documents/farmers/$(farmerKey))
+          && resource.data.farmerKey == farmerKey;
+        allow create: if isValidFarmerKey(farmerKey)
+          && badgeId is string
+          && badgeId.matches('^badge_[a-z0-9_]{2,56}$')
+          && exists(/databases/$(database)/documents/farmers/$(farmerKey))
+          && isValidFarmerBadgeDoc(incoming(), farmerKey, badgeId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidFarmerKey(farmerKey)
+          && badgeId is string
+          && badgeId.matches('^badge_[a-z0-9_]{2,56}$')
+          && exists(/databases/$(database)/documents/farmers/$(farmerKey))
+          && isValidFarmerBadgeDoc(incoming(), farmerKey, badgeId)
+          && incoming().farmerKey == existing().farmerKey
+          && incoming().badgeId == existing().badgeId
+          && incoming().firstEarnedAtMs == existing().firstEarnedAtMs
+          && incoming().lastVerifiedAtMs >= existing().lastVerifiedAtMs
+          && incoming().completionCount >= existing().completionCount
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'lastVerifiedAtMs',
+            'completionCount',
+            'portfolioNote',
+            'updatedAt'
+          ]);
         allow delete: if false;
       }
     }
@@ -1441,8 +1529,8 @@ service cloud.firestore {
         && isValidLeaderboardStudentDoc(incoming(), studentUid)
         && incoming().studentUid == existing().studentUid
         && (
-          ('createdAt' in existing() && incoming().createdAt == existing().createdAt && !('createdAt' in incoming().diff(existing()).affectedKeys()))
-          || (!('createdAt' in existing()) && incoming().createdAt == request.time)
+          ('createdAt' in existing() && existing().createdAt is timestamp && incoming().createdAt == existing().createdAt && !('createdAt' in incoming().diff(existing()).affectedKeys()))
+          || ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
         )
         && incoming().updatedAt == request.time
         && incoming().totalHarvestUnits >= existing().totalHarvestUnits

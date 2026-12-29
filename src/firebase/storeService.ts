@@ -876,29 +876,43 @@ export async function recordStudentHarvest(params: {
       }
 
       const prevLbUnits =
-        lbSnap.exists() && typeof lbSnap.data().totalHarvestUnits === 'number'
-          ? Math.max(0, Math.round(lbSnap.data().totalHarvestUnits))
+        lbSnap.exists() &&
+        typeof lbSnap.data().totalHarvestUnits === 'number' &&
+        Number.isFinite(lbSnap.data().totalHarvestUnits)
+          ? Math.max(0, Math.ceil(lbSnap.data().totalHarvestUnits))
           : 0;
       const prevLbCount =
-        lbSnap.exists() && typeof lbSnap.data().totalHarvestedCount === 'number'
-          ? Math.max(0, Math.round(lbSnap.data().totalHarvestedCount))
+        lbSnap.exists() &&
+        typeof lbSnap.data().totalHarvestedCount === 'number' &&
+        Number.isFinite(lbSnap.data().totalHarvestedCount)
+          ? Math.max(0, Math.ceil(lbSnap.data().totalHarvestedCount))
           : 0;
-      const nextLbUnits = Math.min(
-        100000,
-        Math.max(prevLbUnits + quantity, Math.round(profile.totalHarvestedCount))
+      const safeProfileCount = Number.isFinite(profile.totalHarvestedCount)
+        ? Math.max(0, Math.round(profile.totalHarvestedCount))
+        : 0;
+      const nextLbUnits = Math.min(100000, Math.max(prevLbUnits + quantity, safeProfileCount));
+      const nextLbCount = Math.min(100000, Math.max(prevLbCount, safeProfileCount));
+      const safeServings = Math.max(
+        0,
+        Math.min(
+          1000000,
+          Math.round(Number.isFinite(profile.foodServings) ? profile.foodServings : 0)
+        )
       );
-      const nextLbCount = Math.min(
-        100000,
-        Math.max(prevLbCount, Math.round(profile.totalHarvestedCount))
-      );
-      const safeServings = Math.max(0, Math.min(1000000, Math.round(profile.foodServings)));
       const safeLitres = Math.max(
         0,
-        Math.min(1000000, Math.round(profile.litresSaved * 10) / 10)
+        Math.min(
+          1000000,
+          Math.round((Number.isFinite(profile.litresSaved) ? profile.litresSaved : 0) * 10) / 10
+        )
       );
 
       if (lbSnap.exists()) {
         const existingLb = lbSnap.data() ?? {};
+        const hasValidCreatedAt =
+          existingLb.createdAt !== null &&
+          typeof existingLb.createdAt === 'object' &&
+          'toMillis' in (existingLb.createdAt as Record<string, unknown>);
         tx.update(lbRef, {
           studentName,
           schoolId: safeSchoolId,
@@ -908,7 +922,7 @@ export async function recordStudentHarvest(params: {
           totalHarvestedCount: nextLbCount,
           foodServings: safeServings,
           litresSaved: safeLitres,
-          ...(!existingLb.createdAt ? { createdAt: serverTimestamp() } : {}),
+          ...(!hasValidCreatedAt ? { createdAt: serverTimestamp() } : {}),
           updatedAt: serverTimestamp(),
         });
       } else {
