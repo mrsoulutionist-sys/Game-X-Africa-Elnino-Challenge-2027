@@ -72,6 +72,7 @@ export function useBadgePortfolio({ farmerKey, snapshot, pilotEpoch = 0 }: UseBa
     let cancelled = false;
     prevKeyRef.current = farmerKey;
     prevSnapshotRef.current = null;
+    setHydratedKey(null);
 
     const localMap = loadLocalBadges(farmerKey);
     badgesRef.current = localMap;

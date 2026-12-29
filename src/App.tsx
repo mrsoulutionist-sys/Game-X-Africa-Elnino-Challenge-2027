@@ -478,7 +478,8 @@ export function App() {
     const unsubConfig = subscribeToSystemConfig((next) => {
       setSystemConfig(next);
       if (next.pilotEpoch > getStoredClientPilotEpoch()) {
-        const isAdminActive = Boolean(adminProfileRef.current);
+        const isAdminActive =
+          Boolean(adminProfileRef.current) || loadActiveSession()?.role === 'admin';
         setStoredClientPilotEpoch(next.pilotEpoch);
         clearAllPlayerLocalStorage({ preserveAdminSession: isAdminActive });
         if (!isAdminActive && (profileRef.current || parentProfileRef.current)) {
@@ -1724,6 +1725,8 @@ export function App() {
     setLoginError(null);
     kitchenHorizontalTargetRef.current = 'horizontal_rack';
     profileRef.current = null;
+    parentProfileRef.current = null;
+    adminProfileRef.current = null;
   }, []);
 
   const handleMoveInput = useCallback((x: number, y: number) => {

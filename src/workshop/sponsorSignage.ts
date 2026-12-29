@@ -61,23 +61,46 @@ interface DynamicCanvasTarget {
 }
 
 const imageCache = new Map<string, HTMLImageElement>();
+const pendingImageCallbacks = new Map<string, Set<() => void>>();
 
-function getOrLoadSponsorImage(
-  dataUrl: string,
-  onReady: (img: HTMLImageElement) => void
-): HTMLImageElement | null {
+function getOrLoadSponsorImage(dataUrl: string, onReady: () => void): HTMLImageElement | null {
   if (!dataUrl) return null;
   const cached = imageCache.get(dataUrl);
   if (cached) {
     if (cached.complete && cached.naturalWidth > 0) {
       return cached;
     }
-    cached.addEventListener('load', () => onReady(cached), { once: true });
+    let callbacks = pendingImageCallbacks.get(dataUrl);
+    if (!callbacks) {
+      callbacks = new Set();
+      pendingImageCallbacks.set(dataUrl, callbacks);
+    }
+    callbacks.add(onReady);
     return null;
   }
   const img = new Image();
   img.crossOrigin = 'anonymous';
-  img.addEventListener('load', () => onReady(img), { once: true });
+  const callbacks = new Set<() => void>([onReady]);
+  pendingImageCallbacks.set(dataUrl, callbacks);
+  img.addEventListener(
+    'load',
+    () => {
+      const listeners = pendingImageCallbacks.get(dataUrl);
+      pendingImageCallbacks.delete(dataUrl);
+      if (listeners) {
+        listeners.forEach((cb) => cb());
+      }
+    },
+    { once: true }
+  );
+  img.addEventListener(
+    'error',
+    () => {
+      imageCache.delete(dataUrl);
+      pendingImageCallbacks.delete(dataUrl);
+    },
+    { once: true }
+  );
   img.src = dataUrl;
   imageCache.set(dataUrl, img);
   return null;
@@ -171,7 +194,8 @@ function drawFittedImage(
 
 function renderTargetCanvas(
   target: DynamicCanvasTarget,
-  assignment?: SponsorSlotAssignment
+  assignment: SponsorSlotAssignment | undefined,
+  getLatestAssignment?: () => SponsorSlotAssignment | undefined
 ): void {
   const { ctx, canvas } = target;
   const w = canvas.width;
@@ -230,7 +254,9 @@ function renderTargetCanvas(
   let loadedImg: HTMLImageElement | null = null;
   if (logoUrl && (displayMode === 'logo' || displayMode === 'both')) {
     loadedImg = getOrLoadSponsorImage(logoUrl, () => {
-      renderTargetCanvas(target, assignment);
+      const latest = getLatestAssignment ? getLatestAssignment() : assignment;
+      if (latest?.logoDataUrl !== logoUrl && !getLatestAssignment) return;
+      renderTargetCanvas(target, latest, getLatestAssignment);
     });
   }
 
@@ -331,14 +357,22 @@ export class DynamicSponsorController {
     };
 
     this.targets.push(target);
-    renderTargetCanvas(target, this.currentSlots[params.slotId]);
+    renderTargetCanvas(
+      target,
+      this.currentSlots[params.slotId],
+      () => this.currentSlots[target.slotId]
+    );
     return texture;
   }
 
   public applySlots(slots: Record<string, SponsorSlotAssignment>): void {
     this.currentSlots = slots;
     for (const target of this.targets) {
-      renderTargetCanvas(target, slots[target.slotId]);
+      renderTargetCanvas(
+        target,
+        slots[target.slotId],
+        () => this.currentSlots[target.slotId]
+      );
     }
   }
 

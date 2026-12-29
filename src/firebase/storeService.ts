@@ -529,38 +529,57 @@ export function subscribeToUserOrders(
   onData: (orders: StoreOrder[]) => void
 ): Unsubscribe {
   const path = 'store_orders';
+  let latestRaw: Array<{ order: StoreOrder; serverCreatedMs: number | null }> = [];
+  const emitFiltered = () => {
+    onData(
+      latestRaw
+        .filter((entry) => !isPreResetMs(entry.serverCreatedMs))
+        .map((entry) => entry.order)
+    );
+  };
+  const unsubReset = subscribePilotResetChange(emitFiltered);
+
   const q = query(
     collection(db, 'store_orders'),
     where('buyerUid', '==', buyerUid),
     limit(25)
   );
-  return onSnapshot(
+  const unsubSnap = onSnapshot(
     q,
     (snap) => {
-      const rows: StoreOrder[] = [];
+      const rows: Array<{ order: StoreOrder; serverCreatedMs: number | null }> = [];
       snap.forEach((docSnap) => {
         const d = docSnap.data() as Record<string, unknown>;
+        const serverCreatedMs = timestampToMs(d.createdAt);
         rows.push({
-          orderId: String(d.orderId || docSnap.id),
-          buyerUid: String(d.buyerUid || buyerUid),
-          buyerName: String(d.buyerName || 'Supporter'),
-          items: Array.isArray(d.items) ? (d.items as StoreOrderItem[]) : [],
-          totalPaidZar: typeof d.totalPaidZar === 'number' ? d.totalPaidZar : 0,
-          walletBeforeZar: typeof d.walletBeforeZar === 'number' ? d.walletBeforeZar : 0,
-          walletAfterZar: typeof d.walletAfterZar === 'number' ? d.walletAfterZar : 0,
-          targetPetId: String(d.targetPetId || ''),
-          targetPetName: String(d.targetPetName || 'Sanctuary'),
-          paymentChannel: 'Karri Credit Wallet',
-          createdAtMs: timestampToMs(d.createdAt) ?? Date.now(),
+          order: {
+            orderId: String(d.orderId || docSnap.id),
+            buyerUid: String(d.buyerUid || buyerUid),
+            buyerName: String(d.buyerName || 'Supporter'),
+            items: Array.isArray(d.items) ? (d.items as StoreOrderItem[]) : [],
+            totalPaidZar: typeof d.totalPaidZar === 'number' ? d.totalPaidZar : 0,
+            walletBeforeZar: typeof d.walletBeforeZar === 'number' ? d.walletBeforeZar : 0,
+            walletAfterZar: typeof d.walletAfterZar === 'number' ? d.walletAfterZar : 0,
+            targetPetId: String(d.targetPetId || ''),
+            targetPetName: String(d.targetPetName || 'Sanctuary'),
+            paymentChannel: 'Karri Credit Wallet',
+            createdAtMs: serverCreatedMs ?? 0,
+          },
+          serverCreatedMs,
         });
       });
-      rows.sort((a, b) => b.createdAtMs - a.createdAtMs);
-      onData(rows);
+      rows.sort((a, b) => b.order.createdAtMs - a.order.createdAtMs);
+      latestRaw = rows;
+      emitFiltered();
     },
     (err) => {
       logFirestoreListenerError(err, OperationType.LIST, path);
     }
   );
+  return () => {
+    unsubSnap();
+    unsubReset();
+  };
 }
 
 /**
