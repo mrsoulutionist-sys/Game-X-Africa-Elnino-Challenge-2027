@@ -48,6 +48,13 @@ import {
   type VerticalTowerRackSlot,
 } from '../workshop/verticalRacks';
 import { syncLeaderboardStudent } from './leaderboardService';
+import {
+  clearAllPlayerLocalStorage,
+  getActivePilotResetCutoffMs,
+  isFirestoreDocPreReset,
+  setPilotResetState,
+  timestampToMillis,
+} from './pilotReset';
 
 export type ActiveZone = 'kitchen' | 'garden' | 'compost' | 'solar';
 
@@ -602,6 +609,90 @@ const VALID_SUPPORTER_ROLES: Set<SupporterRole> = new Set([
   'family',
 ]);
 
+async function fetchLatestPilotResetCutoffMs(): Promise<number> {
+  try {
+    const snap = await getDoc(doc(db, 'system_config', 'global'));
+    if (snap.exists()) {
+      const d = snap.data() as Record<string, unknown>;
+      const pilotEpoch =
+        typeof d.pilotEpoch === 'number' && Number.isFinite(d.pilotEpoch)
+          ? Math.max(0, Math.round(d.pilotEpoch))
+          : 0;
+      const pilotResetAtMs =
+        typeof d.pilotResetAtMs === 'number' && Number.isFinite(d.pilotResetAtMs)
+          ? Math.max(0, Math.round(d.pilotResetAtMs))
+          : 0;
+      const pilotResetTimestampMs = timestampToMillis(d.pilotResetTimestamp) ?? 0;
+      setPilotResetState({ pilotEpoch, pilotResetAtMs, pilotResetTimestampMs });
+      return getActivePilotResetCutoffMs();
+    }
+  } catch {
+    // fallback to in-memory pilot reset cutoff
+  }
+  return getActivePilotResetCutoffMs();
+}
+
+function clearSinglePlayerLocalCaches(playerKey: string): void {
+  if (typeof window === 'undefined') return;
+  const prefixes = [
+    'emberward_badges_v1_',
+    'gxa_vertical_racks_',
+    'gxa_biolab_v1_',
+    'gxa_kitchen_build_opt_',
+  ];
+  for (const prefix of prefixes) {
+    try {
+      window.localStorage.removeItem(`${prefix}${playerKey}`);
+    } catch {
+      // ignore storage errors
+    }
+  }
+}
+
+function buildFreshFarmerProfile(
+  farmerKey: string,
+  farmerName: string,
+  meta?: {
+    schoolName?: string;
+    schoolKey?: string;
+    grade?: SchoolGrade;
+    teacherName?: string;
+  }
+): FarmerProfile {
+  const initialRackSize = 2;
+  return {
+    farmerKey,
+    farmerName,
+    activeZone: 'kitchen',
+    kitchenStep: 'GET_SAW',
+    rackSize: initialRackSize,
+    tiers: sanitizeTiers([], initialRackSize),
+    totalHarvestedCount: 0,
+    jojoInstalled: false,
+    jojoLitres: 18,
+    jojoCapacity: 60,
+    shadeClothInstalled: false,
+    windbreakInstalled: false,
+    stormBraceInstalled: false,
+    weatherMode: 'normal',
+    litresSaved: 0,
+    foodServings: 0,
+    door3: { ...DEFAULT_DOOR3_PROGRESS },
+    compostYieldsSinceRefresh: 0,
+    compostCycleCount: 0,
+    bestCompetitionMs: null,
+    builtRacks: [],
+    ecoBuilderPoints: 0,
+    verticalRacks: createDefaultVerticalRacks(farmerName),
+    solar: { ...DEFAULT_SOLAR_PROGRESS },
+    role: 'student',
+    ...(meta?.schoolName ? { schoolName: meta.schoolName } : {}),
+    ...(meta?.schoolKey ? { schoolKey: meta.schoolKey } : {}),
+    ...(meta?.grade ? { grade: meta.grade } : {}),
+    ...(meta?.teacherName ? { teacherName: meta.teacherName } : {}),
+  };
+}
+
 async function syncUnifiedUserAccount(params: {
   uid: string;
   name: string;
@@ -612,6 +703,7 @@ async function syncUnifiedUserAccount(params: {
   grades?: SchoolGrade[];
   initialWalletBalanceZar?: number;
   initialAdoptedPets?: unknown[];
+  resetCutoffMs?: number;
 }): Promise<{ walletBalanceZar: number }> {
   const path = `users/${params.uid}`;
   const ref = doc(db, 'users', params.uid);
@@ -630,9 +722,39 @@ async function syncUnifiedUserAccount(params: {
 
   if (snap.exists()) {
     const existing = snap.data() as Record<string, unknown>;
+    const docPreReset = isFirestoreDocPreReset(existing, params.resetCutoffMs, 'updatedAt');
     if (!existing.createdAt) {
       usersNeedingCreatedAtBackfill.add(params.uid);
     }
+
+    if (docPreReset) {
+      const resetWallet = 0;
+      const resetPayload: Record<string, unknown> = {
+        name: safeName,
+        role: params.role,
+        schoolId: safeSchoolId,
+        schoolName: safeSchoolName,
+        grade: safeGrade,
+        walletBalanceZar: resetWallet,
+        adoptedPets: [],
+        ownedPetIds: [],
+        updatedAt: serverTimestamp(),
+      };
+      if (params.grades && params.grades.length > 0) {
+        resetPayload.grades = params.grades;
+      }
+      if (!existing.createdAt || usersNeedingCreatedAtBackfill.has(params.uid)) {
+        resetPayload.createdAt = serverTimestamp();
+      }
+      try {
+        await updateDoc(ref, resetPayload);
+        usersNeedingCreatedAtBackfill.delete(params.uid);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+      return { walletBalanceZar: resetWallet };
+    }
+
     const existingWallet =
       typeof existing.walletBalanceZar === 'number' && Number.isFinite(existing.walletBalanceZar)
         ? Math.max(0, existing.walletBalanceZar)
@@ -841,7 +963,8 @@ const verticalRacksDocExists = new Set<string>();
 
 export async function loadVerticalRacks(
   farmerKey: string,
-  fallbackBuilderName = 'Farmer'
+  fallbackBuilderName = 'Farmer',
+  resetCutoffMs?: number
 ): Promise<VerticalTowerRackSlot[]> {
   const cached = readCachedVerticalRacks(farmerKey, fallbackBuilderName);
   if (!/^[a-f0-9]{64}$/.test(farmerKey)) {
@@ -853,6 +976,11 @@ export async function loadVerticalRacks(
     if (snap.exists()) {
       verticalRacksDocExists.add(farmerKey);
       const d = snap.data() as Record<string, unknown>;
+      if (isFirestoreDocPreReset(d, resetCutoffMs, 'updatedAt')) {
+        const freshSlots = createDefaultVerticalRacks(fallbackBuilderName);
+        writeCachedVerticalRacks(farmerKey, freshSlots);
+        return freshSlots;
+      }
       const sanitized = sanitizeVerticalRacks(d.slots, fallbackBuilderName);
       writeCachedVerticalRacks(farmerKey, sanitized);
       return sanitized;
@@ -915,11 +1043,16 @@ export async function restoreFarmerByKey(farmerKey: string): Promise<FarmerProfi
   activeFarmerKeyForErrors = farmerKey;
   const path = `farmers/${farmerKey}`;
   try {
+    const cutoffMs = await fetchLatestPilotResetCutoffMs();
     const snap = await getDoc(doc(db, 'farmers', farmerKey));
     if (!snap.exists()) return null;
     const data = snap.data() as Record<string, unknown>;
+    if (isFirestoreDocPreReset(data, cutoffMs, 'updatedAt')) {
+      clearAllPlayerLocalStorage();
+      return null;
+    }
     const hydrated = hydrateFarmerProfileFromDoc(farmerKey, 'Farmer', data);
-    hydrated.verticalRacks = await loadVerticalRacks(farmerKey, hydrated.farmerName);
+    hydrated.verticalRacks = await loadVerticalRacks(farmerKey, hydrated.farmerName, cutoffMs);
     return hydrated;
   } catch (err) {
     logFirestoreListenerError(err, OperationType.GET, path);
@@ -941,6 +1074,7 @@ export async function loginOrCreateFarmer(
   const cleanGrade = meta && VALID_SCHOOL_GRADES.has(meta.grade) ? meta.grade : undefined;
   const cleanTeacherName = meta?.teacherName ? meta.teacherName.trim().slice(0, 60) : '';
 
+  const cutoffMs = await fetchLatestPilotResetCutoffMs();
   const path = `farmers/${farmerKey}`;
   const ref = doc(db, 'farmers', farmerKey);
 
@@ -955,6 +1089,52 @@ export async function loginOrCreateFarmer(
     const data = snap.data() as Record<string, unknown>;
     if (!data.createdAt) {
       farmersNeedingCreatedAtBackfill.add(farmerKey);
+    }
+
+    if (isFirestoreDocPreReset(data, cutoffMs, 'updatedAt')) {
+      clearSinglePlayerLocalCaches(farmerKey);
+      const baseProfile = hydrateFarmerProfileFromDoc(farmerKey, farmerName, data);
+      const resolvedSchoolName = cleanSchoolName || baseProfile.schoolName;
+      const resolvedSchoolKey = schoolKey || baseProfile.schoolKey;
+      const resolvedGrade = cleanGrade || baseProfile.grade;
+      const resolvedTeacher = cleanTeacherName || baseProfile.teacherName;
+      const resetProfile = buildFreshFarmerProfile(farmerKey, farmerName, {
+        schoolName: resolvedSchoolName,
+        schoolKey: resolvedSchoolKey,
+        grade: resolvedGrade,
+        teacherName: resolvedTeacher,
+      });
+
+      const { door3, solar, verticalRacks, ...baseFields } = resetProfile;
+      const resetDocPayload: Record<string, unknown> = {
+        ...baseFields,
+        ...serializeDoor3(door3),
+        ...serializeSolar(solar),
+        updatedAt: serverTimestamp(),
+      };
+      if (!data.createdAt) {
+        resetDocPayload.createdAt = serverTimestamp();
+      }
+      try {
+        await updateDoc(ref, resetDocPayload);
+        farmersNeedingCreatedAtBackfill.delete(farmerKey);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+      await saveVerticalRacks(farmerKey, verticalRacks, resetProfile.farmerName);
+      await syncUnifiedUserAccount({
+        uid: farmerKey,
+        name: resetProfile.farmerName,
+        role: 'student',
+        schoolId: resolvedSchoolKey ?? 'community',
+        schoolName: resolvedSchoolName ?? 'Community School',
+        grade: resolvedGrade ?? 'Grade 4',
+        resetCutoffMs: cutoffMs,
+      });
+      void syncLeaderboardStudent(resetProfile).catch((err) => {
+        console.error('Failed to sync reset student to leaderboard:', err);
+      });
+      return { profile: resetProfile, isReturning: false };
     }
 
     if (cleanSchoolName && cleanGrade) {
@@ -994,7 +1174,7 @@ export async function loginOrCreateFarmer(
     const resolvedGrade = cleanGrade || baseProfile.grade;
     const resolvedTeacher = cleanTeacherName || baseProfile.teacherName;
 
-    const loadedVerticalRacks = await loadVerticalRacks(farmerKey, baseProfile.farmerName);
+    const loadedVerticalRacks = await loadVerticalRacks(farmerKey, baseProfile.farmerName, cutoffMs);
     const profile: FarmerProfile = {
       ...baseProfile,
       verticalRacks: loadedVerticalRacks,
@@ -1011,6 +1191,7 @@ export async function loginOrCreateFarmer(
       schoolId: resolvedSchoolKey ?? 'community',
       schoolName: resolvedSchoolName ?? 'Community School',
       grade: resolvedGrade ?? 'Grade 4',
+      resetCutoffMs: cutoffMs,
     });
 
     void syncLeaderboardStudent(profile).catch((err) => {
@@ -1087,9 +1268,14 @@ export async function restoreParentByKey(parentKey: string): Promise<ParentProfi
   activeFarmerKeyForErrors = parentKey;
   const path = `parents/${parentKey}`;
   try {
+    const cutoffMs = await fetchLatestPilotResetCutoffMs();
     const snap = await getDoc(doc(db, 'parents', parentKey));
     if (!snap.exists()) return null;
     const d = snap.data() as Record<string, unknown>;
+    if (isFirestoreDocPreReset(d, cutoffMs, 'updatedAt')) {
+      clearAllPlayerLocalStorage();
+      return null;
+    }
     if (!d.createdAt) {
       parentsNeedingCreatedAtBackfill.add(parentKey);
     }
@@ -1147,6 +1333,7 @@ export async function loginOrCreateParent(
   const parentKey = await deriveParentKey(pseudonym, payload.passcode);
   activeFarmerKeyForErrors = parentKey;
 
+  const cutoffMs = await fetchLatestPilotResetCutoffMs();
   const path = `parents/${parentKey}`;
   const ref = doc(db, 'parents', parentKey);
 
@@ -1159,14 +1346,18 @@ export async function loginOrCreateParent(
 
   if (snap.exists()) {
     const existingData = snap.data() as Record<string, unknown>;
-    const existingWallet =
-      typeof existingData.walletBalanceZar === 'number' &&
-      Number.isFinite(existingData.walletBalanceZar)
+    const docPreReset = isFirestoreDocPreReset(existingData, cutoffMs, 'updatedAt');
+    const existingWallet = docPreReset
+      ? 0
+      : typeof existingData.walletBalanceZar === 'number' &&
+          Number.isFinite(existingData.walletBalanceZar)
         ? Math.max(0, existingData.walletBalanceZar)
         : 0;
-    const existingPets = Array.isArray(existingData.adoptedPets)
-      ? (existingData.adoptedPets as unknown[])
-      : [];
+    const existingPets = docPreReset
+      ? []
+      : Array.isArray(existingData.adoptedPets)
+        ? (existingData.adoptedPets as unknown[])
+        : [];
 
     const parentUpdate: Record<string, unknown> = {
       role: cleanRole,
@@ -1174,6 +1365,7 @@ export async function loginOrCreateParent(
       schoolName,
       schoolKey,
       grades: cleanGrades,
+      ...(docPreReset ? { walletBalanceZar: 0, adoptedPets: [] } : {}),
       updatedAt: serverTimestamp(),
     };
     if (!existingData.createdAt || parentsNeedingCreatedAtBackfill.has(parentKey)) {
@@ -1197,6 +1389,7 @@ export async function loginOrCreateParent(
       grades: cleanGrades,
       initialWalletBalanceZar: existingWallet,
       initialAdoptedPets: existingPets,
+      resetCutoffMs: cutoffMs,
     });
 
     const profile: ParentProfile = {
@@ -1206,9 +1399,9 @@ export async function loginOrCreateParent(
       schoolName,
       schoolKey,
       grades: cleanGrades,
-      walletBalanceZar: synced.walletBalanceZar,
+      walletBalanceZar: docPreReset ? 0 : synced.walletBalanceZar,
     };
-    return { profile, isReturning: true };
+    return { profile, isReturning: !docPreReset };
   }
 
   const profile: ParentProfile = {
@@ -1342,6 +1535,7 @@ export async function loginOrRegisterStudentWithEmail(
 
   await checkEmailAccountRoleConflict(farmerKey, 'student');
 
+  const cutoffMs = await fetchLatestPilotResetCutoffMs();
   const path = `farmers/${farmerKey}`;
   const ref = doc(db, 'farmers', farmerKey);
   let snap;
@@ -1358,6 +1552,52 @@ export async function loginOrRegisterStudentWithEmail(
     const data = snap.data() as Record<string, unknown>;
     if (!data.createdAt) {
       farmersNeedingCreatedAtBackfill.add(farmerKey);
+    }
+
+    if (isFirestoreDocPreReset(data, cutoffMs, 'updatedAt')) {
+      clearSinglePlayerLocalCaches(farmerKey);
+      const baseProfile = hydrateFarmerProfileFromDoc(farmerKey, fallbackDisplayName, data);
+      const resolvedSchoolName = cleanSchoolName || baseProfile.schoolName;
+      const resolvedSchoolKey = schoolKey || baseProfile.schoolKey;
+      const resolvedGrade = cleanGrade || baseProfile.grade;
+      const resolvedTeacher = cleanTeacherName || baseProfile.teacherName;
+      const resetProfile = buildFreshFarmerProfile(farmerKey, baseProfile.farmerName || fallbackDisplayName, {
+        schoolName: resolvedSchoolName,
+        schoolKey: resolvedSchoolKey,
+        grade: resolvedGrade,
+        teacherName: resolvedTeacher,
+      });
+
+      const { door3, solar, verticalRacks, ...baseFields } = resetProfile;
+      const resetDocPayload: Record<string, unknown> = {
+        ...baseFields,
+        ...serializeDoor3(door3),
+        ...serializeSolar(solar),
+        updatedAt: serverTimestamp(),
+      };
+      if (!data.createdAt) {
+        resetDocPayload.createdAt = serverTimestamp();
+      }
+      try {
+        await updateDoc(ref, resetDocPayload);
+        farmersNeedingCreatedAtBackfill.delete(farmerKey);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+      await saveVerticalRacks(farmerKey, verticalRacks, resetProfile.farmerName);
+      await syncUnifiedUserAccount({
+        uid: farmerKey,
+        name: resetProfile.farmerName,
+        role: 'student',
+        schoolId: resolvedSchoolKey ?? 'community',
+        schoolName: resolvedSchoolName ?? 'Community School',
+        grade: resolvedGrade ?? 'Grade 4',
+        resetCutoffMs: cutoffMs,
+      });
+      void syncLeaderboardStudent(resetProfile).catch((err) => {
+        console.error('Failed to sync reset email student to leaderboard:', err);
+      });
+      return { profile: resetProfile, isReturning: false };
     }
 
     if (cleanSchoolName && cleanGrade) {
@@ -1397,7 +1637,7 @@ export async function loginOrRegisterStudentWithEmail(
     const resolvedGrade = cleanGrade || baseProfile.grade;
     const resolvedTeacher = cleanTeacherName || baseProfile.teacherName;
 
-    const loadedVerticalRacks = await loadVerticalRacks(farmerKey, baseProfile.farmerName);
+    const loadedVerticalRacks = await loadVerticalRacks(farmerKey, baseProfile.farmerName, cutoffMs);
     const profile: FarmerProfile = {
       ...baseProfile,
       verticalRacks: loadedVerticalRacks,
@@ -1414,6 +1654,7 @@ export async function loginOrRegisterStudentWithEmail(
       schoolId: resolvedSchoolKey ?? 'community',
       schoolName: resolvedSchoolName ?? 'Community School',
       grade: resolvedGrade ?? 'Grade 4',
+      resetCutoffMs: cutoffMs,
     });
 
     void syncLeaderboardStudent(profile).catch((err) => {
@@ -1532,6 +1773,7 @@ export async function loginOrRegisterParentWithEmail(
 
   await checkEmailAccountRoleConflict(parentKey, 'parent');
 
+  const cutoffMs = await fetchLatestPilotResetCutoffMs();
   const path = `parents/${parentKey}`;
   const ref = doc(db, 'parents', parentKey);
   let snap;
@@ -1543,14 +1785,18 @@ export async function loginOrRegisterParentWithEmail(
 
   if (snap.exists()) {
     const existingData = snap.data() as Record<string, unknown>;
-    const existingWallet =
-      typeof existingData.walletBalanceZar === 'number' &&
-      Number.isFinite(existingData.walletBalanceZar)
+    const docPreReset = isFirestoreDocPreReset(existingData, cutoffMs, 'updatedAt');
+    const existingWallet = docPreReset
+      ? 0
+      : typeof existingData.walletBalanceZar === 'number' &&
+          Number.isFinite(existingData.walletBalanceZar)
         ? Math.max(0, existingData.walletBalanceZar)
         : 0;
-    const existingPets = Array.isArray(existingData.adoptedPets)
-      ? (existingData.adoptedPets as unknown[])
-      : [];
+    const existingPets = docPreReset
+      ? []
+      : Array.isArray(existingData.adoptedPets)
+        ? (existingData.adoptedPets as unknown[])
+        : [];
     const existingSchoolName =
       typeof existingData.schoolName === 'string' && existingData.schoolName.trim()
         ? existingData.schoolName.trim()
@@ -1588,6 +1834,7 @@ export async function loginOrRegisterParentWithEmail(
       schoolName: resolvedSchoolName,
       schoolKey: resolvedSchoolKey,
       grades: resolvedGrades,
+      ...(docPreReset ? { walletBalanceZar: 0, adoptedPets: [] } : {}),
       updatedAt: serverTimestamp(),
     };
     if (!existingData.createdAt || parentsNeedingCreatedAtBackfill.has(parentKey)) {
@@ -1611,6 +1858,7 @@ export async function loginOrRegisterParentWithEmail(
       grades: resolvedGrades,
       initialWalletBalanceZar: existingWallet,
       initialAdoptedPets: existingPets,
+      resetCutoffMs: cutoffMs,
     });
 
     return {
@@ -1621,9 +1869,9 @@ export async function loginOrRegisterParentWithEmail(
         schoolName: resolvedSchoolName,
         schoolKey: resolvedSchoolKey,
         grades: resolvedGrades,
-        walletBalanceZar: synced.walletBalanceZar,
+        walletBalanceZar: docPreReset ? 0 : synced.walletBalanceZar,
       },
-      isReturning: true,
+      isReturning: !docPreReset,
     };
   }
 

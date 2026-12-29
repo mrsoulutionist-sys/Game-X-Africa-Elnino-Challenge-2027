@@ -14,6 +14,10 @@ import {
   OperationType,
 } from '../firebase/firebaseClient';
 import {
+  isFirestoreDocPreReset,
+  isPreResetMs,
+} from '../firebase/pilotReset';
+import {
   getBadgeDefinition,
   normalizeBadgeId,
   type BadgeMap,
@@ -136,7 +140,7 @@ export function loadLocalBadges(userId: string): BadgeMap {
     const result: BadgeMap = {};
     for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
       const clean = sanitizeBadgeRecord(v, k);
-      if (clean) {
+      if (clean && !isPreResetMs(clean.lastVerifiedAtMs)) {
         result[clean.badgeId] = mergeBadgeRecord(result[clean.badgeId], clean);
       }
     }
@@ -167,7 +171,11 @@ export async function fetchRemoteBadges(farmerKey: string): Promise<BadgeMap> {
     const snap = await getDocs(q);
     const map: BadgeMap = {};
     snap.forEach((docSnap) => {
-      const clean = sanitizeBadgeRecord(docSnap.data(), docSnap.id);
+      const rawData = docSnap.data() as Record<string, unknown>;
+      if (isFirestoreDocPreReset(rawData, undefined, 'updatedAt')) {
+        return;
+      }
+      const clean = sanitizeBadgeRecord(rawData, docSnap.id);
       if (clean) {
         map[clean.badgeId] = mergeBadgeRecord(map[clean.badgeId], clean);
       }
@@ -196,6 +204,18 @@ export async function persistRemoteBadge(
       const snap = await tx.get(ref);
       if (snap.exists()) {
         const d = snap.data() as Record<string, unknown>;
+        if (isFirestoreDocPreReset(d, undefined, 'updatedAt')) {
+          tx.update(ref, {
+            roomSlug: badge.roomSlug.slice(0, 40),
+            title: badge.title.slice(0, 60),
+            firstEarnedAtMs: badge.firstEarnedAtMs,
+            lastVerifiedAtMs: Math.max(badge.firstEarnedAtMs, badge.lastVerifiedAtMs),
+            completionCount: sanitizePositiveInt(badge.completionCount, 1),
+            portfolioNote: sanitizeNote(badge.portfolioNote),
+            updatedAt: serverTimestamp(),
+          });
+          return;
+        }
         const existingFirst = sanitizeTimestampMs(d.firstEarnedAtMs, badge.firstEarnedAtMs);
         const existingLast = Math.max(
           existingFirst,

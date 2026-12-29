@@ -18,6 +18,11 @@ import {
   type FarmerProfile,
 } from './firebaseClient';
 import type { HarvestBatch, StoreListing } from './storeService';
+import {
+  isFirestoreDocPreReset,
+  isPreResetMs,
+  subscribePilotResetChange,
+} from './pilotReset';
 
 export const KG_PER_HARVEST_UNIT = 10;
 
@@ -601,17 +606,22 @@ export async function syncLeaderboardStudent(
 
       if (snap.exists()) {
         const d = snap.data() as Record<string, unknown>;
+        const docPreReset = isFirestoreDocPreReset(d, undefined, 'updatedAt');
         const hasValidCreatedAt =
           d.createdAt !== null &&
           typeof d.createdAt === 'object' &&
           'toMillis' in (d.createdAt as Record<string, unknown>);
         const needsCreatedAt = !hasValidCreatedAt;
         const existingUnits =
-          typeof d.totalHarvestUnits === 'number' && Number.isFinite(d.totalHarvestUnits)
+          !docPreReset &&
+          typeof d.totalHarvestUnits === 'number' &&
+          Number.isFinite(d.totalHarvestUnits)
             ? Math.max(0, Math.ceil(d.totalHarvestUnits))
             : 0;
         const existingCount =
-          typeof d.totalHarvestedCount === 'number' && Number.isFinite(d.totalHarvestedCount)
+          !docPreReset &&
+          typeof d.totalHarvestedCount === 'number' &&
+          Number.isFinite(d.totalHarvestedCount)
             ? Math.max(0, Math.ceil(d.totalHarvestedCount))
             : 0;
 
@@ -619,6 +629,7 @@ export async function syncLeaderboardStudent(
         const targetCount = Math.min(100000, Math.max(existingCount, safeCount));
 
         const unchanged =
+          !docPreReset &&
           !needsCreatedAt &&
           d.studentName === studentName &&
           d.schoolId === schoolId &&
@@ -672,12 +683,18 @@ export function subscribeToLeaderboardStudents(
   onData: (rows: LeaderboardStudentRecord[]) => void
 ): Unsubscribe {
   const path = 'leaderboard_students';
+  let latestRaw: LeaderboardStudentRecord[] = [];
+  const emitFiltered = () => {
+    onData(latestRaw.filter((row) => !isPreResetMs(row.updatedAtMs)));
+  };
+  const unsubReset = subscribePilotResetChange(emitFiltered);
+
   const q = query(
     collection(db, 'leaderboard_students'),
     orderBy('totalHarvestUnits', 'desc'),
     limit(250)
   );
-  return onSnapshot(
+  const unsubSnap = onSnapshot(
     q,
     (snap) => {
       const rows: LeaderboardStudentRecord[] = [];
@@ -700,52 +717,77 @@ export function subscribeToLeaderboardStudents(
           foodServings:
             typeof d.foodServings === 'number' ? Math.max(0, Math.round(d.foodServings)) : 0,
           litresSaved: typeof d.litresSaved === 'number' ? Math.max(0, d.litresSaved) : 0,
-          updatedAtMs: timestampToMs(d.updatedAt) ?? Date.now(),
+          updatedAtMs: timestampToMs(d.updatedAt) ?? 0,
         });
       });
-      onData(rows);
+      latestRaw = rows;
+      emitFiltered();
     },
     (err) => {
       logFirestoreListenerError(err, OperationType.LIST, path);
     }
   );
+  return () => {
+    unsubSnap();
+    unsubReset();
+  };
 }
 
 export function subscribeToGradeSaleEvents(
   onData: (rows: GradeSaleEventRecord[]) => void
 ): Unsubscribe {
   const path = 'grade_sale_events';
+  let latestRaw: Array<{ rec: GradeSaleEventRecord; serverSoldMs: number }> = [];
+  const emitFiltered = () => {
+    onData(
+      latestRaw
+        .filter((entry) => !isPreResetMs(entry.serverSoldMs || entry.rec.soldAtMs))
+        .map((entry) => entry.rec)
+    );
+  };
+  const unsubReset = subscribePilotResetChange(emitFiltered);
+
   const q = query(
     collection(db, 'grade_sale_events'),
     orderBy('soldAtMs', 'desc'),
     limit(400)
   );
-  return onSnapshot(
+  const unsubSnap = onSnapshot(
     q,
     (snap) => {
-      const rows: GradeSaleEventRecord[] = [];
+      const rows: Array<{ rec: GradeSaleEventRecord; serverSoldMs: number }> = [];
       snap.forEach((docSnap) => {
         const d = docSnap.data() as Record<string, unknown>;
+        const soldAtMs = typeof d.soldAtMs === 'number' ? d.soldAtMs : 0;
+        const serverSoldMs = timestampToMs(d.soldAt) ?? soldAtMs;
         rows.push({
-          saleId: String(d.saleId || docSnap.id),
-          orderId: String(d.orderId || ''),
-          listingId: String(d.listingId || ''),
-          schoolId: String(d.schoolId || 'community'),
-          schoolName: String(d.schoolName || 'Community School'),
-          grade: String(d.grade || 'Grade 4'),
-          itemTitle: String(d.itemTitle || 'Garden Produce'),
-          sourceType: d.sourceType === 'care_bundle' ? 'care_bundle' : 'student_harvest',
-          unitsSold: typeof d.unitsSold === 'number' ? Math.max(1, Math.round(d.unitsSold)) : 1,
-          amountZar: typeof d.amountZar === 'number' ? Math.max(0, d.amountZar) : 0,
-          soldAtMs: typeof d.soldAtMs === 'number' ? d.soldAtMs : Date.now(),
+          rec: {
+            saleId: String(d.saleId || docSnap.id),
+            orderId: String(d.orderId || ''),
+            listingId: String(d.listingId || ''),
+            schoolId: String(d.schoolId || 'community'),
+            schoolName: String(d.schoolName || 'Community School'),
+            grade: String(d.grade || 'Grade 4'),
+            itemTitle: String(d.itemTitle || 'Garden Produce'),
+            sourceType: d.sourceType === 'care_bundle' ? 'care_bundle' : 'student_harvest',
+            unitsSold: typeof d.unitsSold === 'number' ? Math.max(1, Math.round(d.unitsSold)) : 1,
+            amountZar: typeof d.amountZar === 'number' ? Math.max(0, d.amountZar) : 0,
+            soldAtMs,
+          },
+          serverSoldMs,
         });
       });
-      onData(rows);
+      latestRaw = rows;
+      emitFiltered();
     },
     (err) => {
       logFirestoreListenerError(err, OperationType.LIST, path);
     }
   );
+  return () => {
+    unsubSnap();
+    unsubReset();
+  };
 }
 
 /**

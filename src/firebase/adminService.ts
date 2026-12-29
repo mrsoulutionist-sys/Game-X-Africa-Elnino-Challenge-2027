@@ -29,6 +29,12 @@ import {
   signOutFirebaseAuth,
   type FarmerProfile,
 } from './firebaseClient';
+import {
+  isPreResetMs,
+  setPilotResetState,
+  subscribePilotResetChange,
+  timestampToMillis,
+} from './pilotReset';
 
 export interface AdminProfile {
   adminKey: string;
@@ -83,6 +89,9 @@ export interface SystemConfigState {
   maxHarvestHoursCap: number;
   challengeBannerText: string;
   banners: ChallengeBannerItem[];
+  pilotEpoch: number;
+  pilotResetAtMs: number;
+  pilotResetTimestampMs: number;
   updatedByAdminName: string;
   updatedAtMs: number | null;
 }
@@ -123,6 +132,9 @@ export const DEFAULT_SYSTEM_CONFIG: SystemConfigState = {
   maxHarvestHoursCap: 24,
   challengeBannerText: '',
   banners: [],
+  pilotEpoch: 0,
+  pilotResetAtMs: 0,
+  pilotResetTimestampMs: 0,
   updatedByAdminName: 'System Default',
   updatedAtMs: null,
 };
@@ -443,6 +455,11 @@ export function subscribeToSystemConfig(
     ref,
     (snap) => {
       if (!snap.exists()) {
+        setPilotResetState({
+          pilotEpoch: 0,
+          pilotResetAtMs: 0,
+          pilotResetTimestampMs: 0,
+        });
         onUpdate({ ...DEFAULT_SYSTEM_CONFIG });
         return;
       }
@@ -475,6 +492,22 @@ export function subscribeToSystemConfig(
           },
         ];
       }
+      const pilotEpoch =
+        typeof d.pilotEpoch === 'number' && Number.isFinite(d.pilotEpoch)
+          ? Math.max(0, Math.round(d.pilotEpoch))
+          : 0;
+      const pilotResetAtMs =
+        typeof d.pilotResetAtMs === 'number' && Number.isFinite(d.pilotResetAtMs)
+          ? Math.max(0, Math.round(d.pilotResetAtMs))
+          : 0;
+      const pilotResetTimestampMs = timestampToMillis(d.pilotResetTimestamp) ?? 0;
+
+      setPilotResetState({
+        pilotEpoch,
+        pilotResetAtMs,
+        pilotResetTimestampMs,
+      });
+
       onUpdate({
         competitionTimerEnabled: Boolean(d.competitionTimerEnabled),
         compostYieldCycleLimit: Math.max(1, Math.min(10, rawLimit)),
@@ -482,6 +515,9 @@ export function subscribeToSystemConfig(
         maxHarvestHoursCap: Math.max(12, Math.min(24, rawMaxCap)),
         challengeBannerText: legacyText,
         banners: parsedBanners,
+        pilotEpoch,
+        pilotResetAtMs,
+        pilotResetTimestampMs,
         updatedByAdminName:
           typeof d.updatedByAdminName === 'string' ? d.updatedByAdminName : 'Admin',
         updatedAtMs: d.updatedAt ? toMs(d.updatedAt) : null,
@@ -522,13 +558,34 @@ export async function updateSystemConfigAsAdmin(params: {
     .trim()
     .slice(0, 180);
 
+  // Preserve any existing Master Pilot Reset metadata so routine banner/rule edits never erase it
+  const configRef = doc(db, 'system_config', 'global');
+  let preservedResetFields: Record<string, unknown> = {};
+  try {
+    const existingSnap = await getDoc(configRef);
+    if (existingSnap.exists()) {
+      const ed = existingSnap.data() as Record<string, unknown>;
+      if (typeof ed.pilotEpoch === 'number' && Number.isFinite(ed.pilotEpoch)) {
+        preservedResetFields.pilotEpoch = Math.max(0, Math.min(100000, Math.round(ed.pilotEpoch)));
+      }
+      if (typeof ed.pilotResetAtMs === 'number' && Number.isFinite(ed.pilotResetAtMs)) {
+        preservedResetFields.pilotResetAtMs = Math.max(0, Math.round(ed.pilotResetAtMs));
+      }
+      if (ed.pilotResetTimestamp) {
+        preservedResetFields.pilotResetTimestamp = ed.pilotResetTimestamp;
+      }
+    }
+  } catch {
+    preservedResetFields = {};
+  }
+
   const batch = writeBatch(db);
   batch.set(doc(db, 'admin_write_tokens', tokenId), {
     tokenId,
     adminKey: params.admin.adminKey,
     createdAt: serverTimestamp(),
   });
-  batch.set(doc(db, 'system_config', 'global'), {
+  batch.set(configRef, {
     configId: 'global',
     competitionTimerEnabled: Boolean(params.competitionTimerEnabled),
     compostYieldCycleLimit: cleanLimit,
@@ -536,6 +593,7 @@ export async function updateSystemConfigAsAdmin(params: {
     maxHarvestHoursCap: cleanMaxHarvestCap,
     challengeBannerText: cleanBanner,
     banners: cleanBanners,
+    ...preservedResetFields,
     actionTokenId: tokenId,
     updatedByAdminName: params.admin.adminName.slice(0, 40),
     updatedAt: serverTimestamp(),
@@ -546,6 +604,92 @@ export async function updateSystemConfigAsAdmin(params: {
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'system_config/global');
   }
+}
+
+/**
+ * Triggers a Zero-Trust epoch-based Master Pilot Reset on `system_config/global`.
+ * Preserves global rules, banners, admin docs, uploaded guides, and sponsor slots,
+ * while invalidating all pre-reset player sessions, rankings, badges, and progress
+ * across every connected and returning device.
+ */
+export async function triggerMasterPilotResetAsAdmin(params: {
+  admin: AdminProfile;
+  currentConfig: SystemConfigState;
+}): Promise<{ nextEpoch: number; resetAtMs: number }> {
+  const tokenId = makeId('admtok');
+  const configRef = doc(db, 'system_config', 'global');
+  const resetAtMs = Date.now();
+
+  let baseEpoch = Math.max(0, Math.round(params.currentConfig.pilotEpoch || 0));
+  let baseTimer = Boolean(params.currentConfig.competitionTimerEnabled);
+  let baseCompost = Math.max(1, Math.min(10, Math.round(params.currentConfig.compostYieldCycleLimit || 3)));
+  let baseSolar = Math.max(1, Math.min(10, Math.round(params.currentConfig.solarDustYieldTriggerLimit || 3)));
+  let baseMaxCap = Math.max(12, Math.min(24, Math.round(params.currentConfig.maxHarvestHoursCap || 24)));
+  let baseBanners = sanitizeBannerList(params.currentConfig.banners ?? []);
+  let baseBannerText = (params.currentConfig.challengeBannerText ?? '').trim().slice(0, 180);
+
+  try {
+    const existingSnap = await getDoc(configRef);
+    if (existingSnap.exists()) {
+      const ed = existingSnap.data() as Record<string, unknown>;
+      if (typeof ed.pilotEpoch === 'number' && Number.isFinite(ed.pilotEpoch)) {
+        baseEpoch = Math.max(baseEpoch, Math.round(ed.pilotEpoch));
+      }
+      if (typeof ed.competitionTimerEnabled === 'boolean') baseTimer = ed.competitionTimerEnabled;
+      if (typeof ed.compostYieldCycleLimit === 'number' && Number.isFinite(ed.compostYieldCycleLimit)) {
+        baseCompost = Math.max(1, Math.min(10, Math.round(ed.compostYieldCycleLimit)));
+      }
+      if (typeof ed.solarDustYieldTriggerLimit === 'number' && Number.isFinite(ed.solarDustYieldTriggerLimit)) {
+        baseSolar = Math.max(1, Math.min(10, Math.round(ed.solarDustYieldTriggerLimit)));
+      }
+      if (typeof ed.maxHarvestHoursCap === 'number' && Number.isFinite(ed.maxHarvestHoursCap)) {
+        baseMaxCap = Math.max(12, Math.min(24, Math.round(ed.maxHarvestHoursCap)));
+      }
+      if (Array.isArray(ed.banners)) baseBanners = sanitizeBannerList(ed.banners);
+      if (typeof ed.challengeBannerText === 'string') {
+        baseBannerText = ed.challengeBannerText.trim().slice(0, 180);
+      }
+    }
+  } catch {
+    // fallback to currentConfig snapshot
+  }
+
+  const nextEpoch = Math.min(100000, baseEpoch + 1);
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'admin_write_tokens', tokenId), {
+    tokenId,
+    adminKey: params.admin.adminKey,
+    createdAt: serverTimestamp(),
+  });
+  batch.set(configRef, {
+    configId: 'global',
+    competitionTimerEnabled: baseTimer,
+    compostYieldCycleLimit: baseCompost,
+    solarDustYieldTriggerLimit: baseSolar,
+    maxHarvestHoursCap: baseMaxCap,
+    challengeBannerText: baseBannerText,
+    banners: baseBanners,
+    pilotEpoch: nextEpoch,
+    pilotResetAtMs: resetAtMs,
+    pilotResetTimestamp: serverTimestamp(),
+    actionTokenId: tokenId,
+    updatedByAdminName: params.admin.adminName.slice(0, 40),
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'system_config/global');
+  }
+
+  setPilotResetState({
+    pilotEpoch: nextEpoch,
+    pilotResetAtMs: resetAtMs,
+    pilotResetTimestampMs: resetAtMs,
+  });
+
+  return { nextEpoch, resetAtMs };
 }
 
 export function subscribeToAdminDocuments(
@@ -776,12 +920,18 @@ export async function recordCompetitionRun(params: {
 export function subscribeToCompetitionRuns(
   onUpdate: (runs: CompetitionRunRecord[]) => void
 ): Unsubscribe {
+  let latestRaw: CompetitionRunRecord[] = [];
+  const emitFiltered = () => {
+    onUpdate(latestRaw.filter((run) => !isPreResetMs(run.createdAtMs)));
+  };
+  const unsubReset = subscribePilotResetChange(emitFiltered);
+
   const q = query(
     collection(db, 'competition_runs'),
     orderBy('elapsedMs', 'asc'),
     limit(25)
   );
-  return onSnapshot(
+  const unsubSnap = onSnapshot(
     q,
     (snap) => {
       const runs: CompetitionRunRecord[] = [];
@@ -797,15 +947,20 @@ export function subscribeToCompetitionRuns(
           compostCycleCount:
             typeof d.compostCycleCount === 'number' ? d.compostCycleCount : 0,
           milestoneLabel: String(d.milestoneLabel || 'Garden Run'),
-          createdAtMs: toMs(d.createdAt),
+          createdAtMs: timestampToMillis(d.createdAt) ?? 0,
         });
       });
-      onUpdate(runs);
+      latestRaw = runs;
+      emitFiltered();
     },
     (err) => {
       logFirestoreListenerError(err, OperationType.LIST, 'competition_runs');
     }
   );
+  return () => {
+    unsubSnap();
+    unsubReset();
+  };
 }
 
 export function formatStopwatchMs(ms: number): string {

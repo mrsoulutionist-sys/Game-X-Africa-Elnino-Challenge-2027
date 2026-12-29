@@ -32,6 +32,7 @@ export interface BadgeCompletionSnapshot {
 interface UseBadgePortfolioParams {
   farmerKey: string | null;
   snapshot: BadgeCompletionSnapshot | null;
+  pilotEpoch?: number;
 }
 
 interface PendingRevealState {
@@ -39,7 +40,7 @@ interface PendingRevealState {
   isFirstUnlock: boolean;
 }
 
-export function useBadgePortfolio({ farmerKey, snapshot }: UseBadgePortfolioParams) {
+export function useBadgePortfolio({ farmerKey, snapshot, pilotEpoch = 0 }: UseBadgePortfolioParams) {
   const [badges, setBadges] = useState<BadgeMap>({});
   const [hydratedKey, setHydratedKey] = useState<string | null>(null);
   const [pendingReveal, setPendingReveal] = useState<PendingRevealState | null>(null);
@@ -103,7 +104,7 @@ export function useBadgePortfolio({ farmerKey, snapshot }: UseBadgePortfolioPara
     return () => {
       cancelled = true;
     };
-  }, [farmerKey]);
+  }, [farmerKey, pilotEpoch]);
 
   const awardBadge = useCallback(
     (

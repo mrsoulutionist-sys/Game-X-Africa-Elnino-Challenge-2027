@@ -85,6 +85,11 @@ import {
   type SponsorSlotAssignment,
 } from './firebase/sponsorService';
 import {
+  clearAllPlayerLocalStorage,
+  getStoredClientPilotEpoch,
+  setStoredClientPilotEpoch,
+} from './firebase/pilotReset';
+import {
   recordStudentHarvest,
   syncStudentActiveGrows,
 } from './firebase/storeService';
@@ -354,6 +359,8 @@ export function App() {
   const [farmerProfile, setFarmerProfile] = useState<FarmerProfile | null>(null);
   const [parentProfile, setParentProfile] = useState<ParentProfile | null>(null);
   const [adminProfile, setAdminProfile] = useState<AdminProfile | null>(null);
+  const parentProfileRef = useRef<ParentProfile | null>(null);
+  const adminProfileRef = useRef<AdminProfile | null>(null);
   const [sessionRestoring, setSessionRestoring] = useState<boolean>(() => Boolean(loadActiveSession()));
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
@@ -460,7 +467,46 @@ export function App() {
   }, [sponsorSlots]);
 
   useEffect(() => {
-    const unsubConfig = subscribeToSystemConfig((next) => setSystemConfig(next));
+    parentProfileRef.current = parentProfile;
+  }, [parentProfile]);
+
+  useEffect(() => {
+    adminProfileRef.current = adminProfile;
+  }, [adminProfile]);
+
+  useEffect(() => {
+    const unsubConfig = subscribeToSystemConfig((next) => {
+      setSystemConfig(next);
+      if (next.pilotEpoch > getStoredClientPilotEpoch()) {
+        const isAdminActive = Boolean(adminProfileRef.current);
+        setStoredClientPilotEpoch(next.pilotEpoch);
+        clearAllPlayerLocalStorage({ preserveAdminSession: isAdminActive });
+        if (!isAdminActive && (profileRef.current || parentProfileRef.current)) {
+          void signOutFirebaseAuth();
+          workshopVoiceover.stop();
+          setRackPanelOpen(false);
+          setElNinoHubOpen(false);
+          setCompostModalOpen(false);
+          setBioLabOpen(false);
+          setBioLabHudOverride(null);
+          setWickModalOpen(false);
+          setDocsModalOpen(false);
+          setLeaderboardOpen(false);
+          bioLabStateRef.current = DEFAULT_BIOLAB_STATE;
+          setBioLabState(DEFAULT_BIOLAB_STATE);
+          bioLabCraftSessionRef.current = DEFAULT_BIOLAB_CRAFT_SESSION;
+          setBioLabCraftSession(DEFAULT_BIOLAB_CRAFT_SESSION);
+          setWeatherAlertBanner(null);
+          profileRef.current = null;
+          parentProfileRef.current = null;
+          setFarmerProfile(null);
+          setParentProfile(null);
+          setLoginError(
+            'The pilot has been reset to a fresh blank slate. Please sign in to start from zero.'
+          );
+        }
+      }
+    });
     const unsubDocs = subscribeToAdminDocuments((docs) => setAdminDocs(docs));
     const unsubSponsors = subscribeToSponsorSlots((slots) => setSponsorSlots(slots));
     return () => {
@@ -523,6 +569,7 @@ export function App() {
   const badgePortfolio = useBadgePortfolio({
     farmerKey: farmerProfile?.farmerKey ?? null,
     snapshot: badgeCompletionSnapshot,
+    pilotEpoch: systemConfig.pilotEpoch,
   });
 
   const awardBuildRoomBadgeRef = useRef<() => void>(() => {});

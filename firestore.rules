@@ -834,6 +834,17 @@ service cloud.firestore {
         && (banners.size() == 0 || isValidBannerEntry(banners[0]));
     }
 
+    function isBeforePilotReset(e) {
+      return exists(/databases/$(database)/documents/system_config/global)
+        && 'pilotResetTimestamp' in get(/databases/$(database)/documents/system_config/global).data
+        && get(/databases/$(database)/documents/system_config/global).data.pilotResetTimestamp is timestamp
+        && (
+          !('updatedAt' in e)
+          || !(e.updatedAt is timestamp)
+          || e.updatedAt < get(/databases/$(database)/documents/system_config/global).data.pilotResetTimestamp
+        );
+    }
+
     function isValidSystemConfigDoc(data, pathId) {
       return data.keys().hasAll([
           'configId',
@@ -852,6 +863,9 @@ service cloud.firestore {
           'maxHarvestHoursCap',
           'challengeBannerText',
           'banners',
+          'pilotEpoch',
+          'pilotResetAtMs',
+          'pilotResetTimestamp',
           'actionTokenId',
           'updatedByAdminName',
           'updatedAt'
@@ -866,6 +880,9 @@ service cloud.firestore {
         && data.challengeBannerText is string
         && data.challengeBannerText.size() <= 180
         && (!('banners' in data) || isValidBannerList(data.banners))
+        && (!('pilotEpoch' in data) || (data.pilotEpoch is int && data.pilotEpoch >= 0 && data.pilotEpoch <= 100000))
+        && (!('pilotResetAtMs' in data) || (data.pilotResetAtMs is int && data.pilotResetAtMs >= 0))
+        && (!('pilotResetTimestamp' in data) || data.pilotResetTimestamp is timestamp)
         && isValidDocId(data.actionTokenId)
         && data.updatedByAdminName is string
         && data.updatedByAdminName.size() >= 1
@@ -1271,17 +1288,33 @@ service cloud.firestore {
           && isValidFarmerBadgeDoc(incoming(), farmerKey, badgeId)
           && incoming().farmerKey == existing().farmerKey
           && incoming().badgeId == existing().badgeId
-          && incoming().firstEarnedAtMs == existing().firstEarnedAtMs
-          && incoming().lastVerifiedAtMs >= existing().lastVerifiedAtMs
-          && incoming().completionCount >= existing().completionCount
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'lastVerifiedAtMs',
-            'completionCount',
-            'portfolioNote',
-            'updatedAt'
-          ]);
+          && (
+            (
+              incoming().firstEarnedAtMs == existing().firstEarnedAtMs
+              && incoming().lastVerifiedAtMs >= existing().lastVerifiedAtMs
+              && incoming().completionCount >= existing().completionCount
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'lastVerifiedAtMs',
+                'completionCount',
+                'portfolioNote',
+                'updatedAt'
+              ])
+            )
+            || (
+              isBeforePilotReset(existing())
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'firstEarnedAtMs',
+                'lastVerifiedAtMs',
+                'completionCount',
+                'portfolioNote',
+                'roomSlug',
+                'title',
+                'updatedAt'
+              ])
+            )
+          );
         allow delete: if false;
       }
     }
@@ -1472,13 +1505,23 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Admin-controlled global settings (Competition Timer & Compost Redo Yield Limit)
+    // Admin-controlled global settings (Competition Timer, Compost Limit & Master Pilot Reset)
     match /system_config/{configId} {
       allow get: if configId == 'global' && request.time != null;
       allow list: if false;
-      allow create, update: if configId == 'global'
+      allow create: if configId == 'global'
         && isValidSystemConfigDoc(incoming(), configId)
         && incoming().updatedAt == request.time
+        && (!('pilotResetTimestamp' in incoming()) || incoming().pilotResetTimestamp == request.time)
+        && hasFreshAdminWriteToken(incoming().actionTokenId);
+      allow update: if configId == 'global'
+        && isValidSystemConfigDoc(incoming(), configId)
+        && incoming().updatedAt == request.time
+        && (
+          !('pilotResetTimestamp' in incoming())
+          || incoming().pilotResetTimestamp == request.time
+          || ('pilotResetTimestamp' in existing() && incoming().pilotResetTimestamp == existing().pilotResetTimestamp)
+        )
         && hasFreshAdminWriteToken(incoming().actionTokenId);
       allow delete: if false;
     }
@@ -1533,8 +1576,13 @@ service cloud.firestore {
           || ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
         )
         && incoming().updatedAt == request.time
-        && incoming().totalHarvestUnits >= existing().totalHarvestUnits
-        && incoming().totalHarvestedCount >= existing().totalHarvestedCount
+        && (
+          (
+            incoming().totalHarvestUnits >= existing().totalHarvestUnits
+            && incoming().totalHarvestedCount >= existing().totalHarvestedCount
+          )
+          || isBeforePilotReset(existing())
+        )
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'studentName',
           'schoolId',

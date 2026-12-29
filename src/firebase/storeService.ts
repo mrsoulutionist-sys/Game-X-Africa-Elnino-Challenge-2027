@@ -28,6 +28,11 @@ import {
   type FarmerProfile,
   type SupporterRole,
 } from './firebaseClient';
+import {
+  isFirestoreDocPreReset,
+  isPreResetMs,
+  subscribePilotResetChange,
+} from './pilotReset';
 
 export const MIN_KARRI_TOPUP_ZAR = 250;
 export const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
@@ -339,8 +344,19 @@ export function subscribeToStoreListings(
   onData: (listings: StoreListing[]) => void
 ): Unsubscribe {
   const path = 'store_listings';
+  let latestRaw: StoreListing[] = [];
+  const emitFiltered = () => {
+    // Keep static sanctuary care bundles visible; hide pre-reset student harvests
+    onData(
+      latestRaw.filter(
+        (item) => item.sourceType === 'care_bundle' || !isPreResetMs(item.updatedAtMs)
+      )
+    );
+  };
+  const unsubReset = subscribePilotResetChange(emitFiltered);
+
   const q = query(collection(db, 'store_listings'), orderBy('updatedAt', 'desc'), limit(120));
-  return onSnapshot(
+  const unsubSnap = onSnapshot(
     q,
     (snap) => {
       const rows: StoreListing[] = [];
@@ -381,7 +397,7 @@ export function subscribeToStoreListings(
           ...(typeof d.studentName === 'string' ? { studentName: d.studentName } : {}),
           petCareEffect: effect,
           lastHarvestedAtMs: timestampToMs(d.lastHarvestedAt),
-          updatedAtMs: timestampToMs(d.updatedAt) ?? Date.now(),
+          updatedAtMs: timestampToMs(d.updatedAt) ?? 0,
           status: rawQty <= 0 ? 'sold_out' : 'active',
         });
       });
@@ -390,79 +406,122 @@ export function subscribeToStoreListings(
         if (a.sourceType !== b.sourceType) return a.sourceType === 'student_harvest' ? -1 : 1;
         return (b.lastHarvestedAtMs ?? b.updatedAtMs) - (a.lastHarvestedAtMs ?? a.updatedAtMs);
       });
-      onData(rows);
+      latestRaw = rows;
+      emitFiltered();
     },
     (err) => {
       logFirestoreListenerError(err, OperationType.LIST, path);
     }
   );
+  return () => {
+    unsubSnap();
+    unsubReset();
+  };
 }
 
 export function subscribeToStudentGrows(onData: (grows: StudentGrow[]) => void): Unsubscribe {
   const path = 'student_grows';
+  let latestRaw: Array<{ rec: StudentGrow; updatedAtMs: number }> = [];
+  const emitFiltered = () => {
+    onData(
+      latestRaw
+        .filter((entry) => !isPreResetMs(entry.updatedAtMs))
+        .map((entry) => entry.rec)
+    );
+  };
+  const unsubReset = subscribePilotResetChange(emitFiltered);
+
   const q = query(collection(db, 'student_grows'), orderBy('updatedAt', 'desc'), limit(120));
-  return onSnapshot(
+  const unsubSnap = onSnapshot(
     q,
     (snap) => {
-      const rows: StudentGrow[] = [];
+      const rows: Array<{ rec: StudentGrow; updatedAtMs: number }> = [];
       snap.forEach((docSnap) => {
         const d = docSnap.data() as Record<string, unknown>;
         rows.push({
-          growId: String(d.growId || docSnap.id),
-          studentUid: String(d.studentUid || ''),
-          studentName: String(d.studentName || 'Student'),
-          schoolId: String(d.schoolId || ''),
-          schoolName: String(d.schoolName || ''),
-          grade: String(d.grade || 'Grade 4'),
-          cropId: String(d.cropId || 'tomatoes'),
-          itemTitle: String(d.itemTitle || 'Garden Produce'),
-          category: d.category === 'mulch_compost' ? 'mulch_compost' : 'harvest_produce',
-          plantedAtMs: typeof d.plantedAtMs === 'number' ? d.plantedAtMs : Date.now(),
-          harvestReadyAtMs: typeof d.harvestReadyAtMs === 'number' ? d.harvestReadyAtMs : Date.now(),
-          harvested: Boolean(d.harvested),
-          expectedYieldQty:
-            typeof d.expectedYieldQty === 'number' ? Math.max(1, Math.round(d.expectedYieldQty)) : 2,
+          rec: {
+            growId: String(d.growId || docSnap.id),
+            studentUid: String(d.studentUid || ''),
+            studentName: String(d.studentName || 'Student'),
+            schoolId: String(d.schoolId || ''),
+            schoolName: String(d.schoolName || ''),
+            grade: String(d.grade || 'Grade 4'),
+            cropId: String(d.cropId || 'tomatoes'),
+            itemTitle: String(d.itemTitle || 'Garden Produce'),
+            category: d.category === 'mulch_compost' ? 'mulch_compost' : 'harvest_produce',
+            plantedAtMs: typeof d.plantedAtMs === 'number' ? d.plantedAtMs : Date.now(),
+            harvestReadyAtMs: typeof d.harvestReadyAtMs === 'number' ? d.harvestReadyAtMs : Date.now(),
+            harvested: Boolean(d.harvested),
+            expectedYieldQty:
+              typeof d.expectedYieldQty === 'number' ? Math.max(1, Math.round(d.expectedYieldQty)) : 2,
+          },
+          updatedAtMs: timestampToMs(d.updatedAt) ?? 0,
         });
       });
-      rows.sort((a, b) => a.harvestReadyAtMs - b.harvestReadyAtMs);
-      onData(rows);
+      rows.sort((a, b) => a.rec.harvestReadyAtMs - b.rec.harvestReadyAtMs);
+      latestRaw = rows;
+      emitFiltered();
     },
     (err) => {
       logFirestoreListenerError(err, OperationType.LIST, path);
     }
   );
+  return () => {
+    unsubSnap();
+    unsubReset();
+  };
 }
 
 export function subscribeToHarvestBatches(
   onData: (batches: HarvestBatch[]) => void
 ): Unsubscribe {
   const path = 'harvest_batches';
+  let latestRaw: Array<{ rec: HarvestBatch; serverHarvestMs: number }> = [];
+  const emitFiltered = () => {
+    onData(
+      latestRaw
+        .filter((entry) => !isPreResetMs(entry.serverHarvestMs || entry.rec.harvestedAtMs))
+        .map((entry) => entry.rec)
+    );
+  };
+  const unsubReset = subscribePilotResetChange(emitFiltered);
+
   const q = query(collection(db, 'harvest_batches'), orderBy('harvestedAtMs', 'desc'), limit(200));
-  return onSnapshot(
+  const unsubSnap = onSnapshot(
     q,
     (snap) => {
-      const rows: HarvestBatch[] = [];
+      const rows: Array<{ rec: HarvestBatch; serverHarvestMs: number }> = [];
       snap.forEach((docSnap) => {
         const d = docSnap.data() as Record<string, unknown>;
+        const harvestedAtMs = typeof d.harvestedAtMs === 'number' ? d.harvestedAtMs : 0;
+        const serverHarvestMs = timestampToMs(d.harvestedAt) ?? harvestedAtMs;
         rows.push({
-          batchId: String(d.batchId || docSnap.id),
-          studentUid: String(d.studentUid || ''),
-          studentName: String(d.studentName || 'Student'),
-          schoolId: String(d.schoolId || ''),
-          schoolName: String(d.schoolName || ''),
-          grade: String(d.grade || 'Grade 4'),
-          itemTitle: String(d.itemTitle || 'Garden Harvest'),
-          category: d.category === 'mulch_compost' ? 'mulch_compost' : 'harvest_produce',
-          quantity: typeof d.quantity === 'number' ? Math.max(1, Math.round(d.quantity)) : 1,
-          harvestedAtMs: typeof d.harvestedAtMs === 'number' ? d.harvestedAtMs : Date.now(),
+          rec: {
+            batchId: String(d.batchId || docSnap.id),
+            studentUid: String(d.studentUid || ''),
+            studentName: String(d.studentName || 'Student'),
+            schoolId: String(d.schoolId || ''),
+            schoolName: String(d.schoolName || ''),
+            grade: String(d.grade || 'Grade 4'),
+            itemTitle: String(d.itemTitle || 'Garden Harvest'),
+            category: d.category === 'mulch_compost' ? 'mulch_compost' : 'harvest_produce',
+            quantity: typeof d.quantity === 'number' ? Math.max(1, Math.round(d.quantity)) : 1,
+            harvestedAtMs,
+          },
+          serverHarvestMs,
         });
       });
-      onData(rows);
+      latestRaw = rows;
+      emitFiltered();
     },
     (err) => {
       logFirestoreListenerError(err, OperationType.LIST, path);
     }
   );
+  return () => {
+    unsubSnap();
+    unsubReset();
+  };
 }
 
 export function subscribeToUserOrders(
@@ -813,8 +872,13 @@ export async function recordStudentHarvest(params: {
       const lbSnap = await tx.get(lbRef);
 
       if (listingSnap.exists()) {
+        const listingPreReset = isFirestoreDocPreReset(
+          listingSnap.data() as Record<string, unknown>,
+          undefined,
+          'updatedAt'
+        );
         const existingQty =
-          typeof listingSnap.data().quantityAvailable === 'number'
+          !listingPreReset && typeof listingSnap.data().quantityAvailable === 'number'
             ? Math.max(0, Math.round(listingSnap.data().quantityAvailable))
             : 0;
         const nextQty = Math.min(10000, existingQty + quantity);
@@ -875,14 +939,19 @@ export async function recordStudentHarvest(params: {
         });
       }
 
+      const lbPreReset =
+        lbSnap.exists() &&
+        isFirestoreDocPreReset(lbSnap.data() as Record<string, unknown>, undefined, 'updatedAt');
       const prevLbUnits =
         lbSnap.exists() &&
+        !lbPreReset &&
         typeof lbSnap.data().totalHarvestUnits === 'number' &&
         Number.isFinite(lbSnap.data().totalHarvestUnits)
           ? Math.max(0, Math.ceil(lbSnap.data().totalHarvestUnits))
           : 0;
       const prevLbCount =
         lbSnap.exists() &&
+        !lbPreReset &&
         typeof lbSnap.data().totalHarvestedCount === 'number' &&
         Number.isFinite(lbSnap.data().totalHarvestedCount)
           ? Math.max(0, Math.ceil(lbSnap.data().totalHarvestedCount))

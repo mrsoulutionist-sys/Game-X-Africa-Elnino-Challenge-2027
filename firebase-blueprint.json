@@ -450,6 +450,9 @@
         "maxHarvestHoursCap": { "type": "integer", "description": "Maximum allowed harvest cycle cap in hours (12 to 24)." },
         "challengeBannerText": { "type": "string", "maxLength": 180 },
         "banners": { "type": "array", "description": "Up to 12 stage-targeted intermittent banners (scroll or flash)." },
+        "pilotEpoch": { "type": "integer", "description": "Monotonic counter incremented each time Admin triggers a Master Pilot Reset." },
+        "pilotResetAtMs": { "type": "integer", "description": "Client wall-clock timestamp (ms) recorded when Admin triggered the latest Master Pilot Reset." },
+        "pilotResetTimestamp": { "type": "string", "format": "date-time", "description": "Authoritative server timestamp recorded on Master Pilot Reset so pre-reset docs reset to zero on access." },
         "actionTokenId": { "type": "string", "minLength": 2, "maxLength": 120 },
         "updatedByAdminName": { "type": "string", "minLength": 1, "maxLength": 40 },
         "updatedAt": { "type": "string", "format": "date-time" }

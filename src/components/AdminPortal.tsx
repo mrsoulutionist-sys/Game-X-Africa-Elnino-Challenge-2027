@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
   CheckCircle2,
   Download,
@@ -9,6 +10,7 @@ import {
   Megaphone,
   Plus,
   Recycle,
+  RotateCcw,
   Save,
   ShieldCheck,
   Sparkles,
@@ -16,6 +18,7 @@ import {
   Trash2,
   Trophy,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   archiveAdminDocument,
@@ -25,6 +28,7 @@ import {
   readFileAsValidatedBase64,
   subscribeToAdminDocuments,
   subscribeToCompetitionRuns,
+  triggerMasterPilotResetAsAdmin,
   triggerSafeDocumentDownload,
   updateSystemConfigAsAdmin,
   uploadAdminDocument,
@@ -37,6 +41,10 @@ import {
   type CompetitionRunRecord,
   type SystemConfigState,
 } from '../firebase/adminService';
+import {
+  clearAllPlayerLocalStorage,
+  setStoredClientPilotEpoch,
+} from '../firebase/pilotReset';
 import {
   SPONSOR_SLOT_CATALOG,
   type SponsorSlotAssignment,
@@ -92,6 +100,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [uploadingDoc, setUploadingDoc] = useState(false);
   const [docStatusMsg, setDocStatusMsg] = useState<string | null>(null);
   const [docError, setDocError] = useState<string | null>(null);
+
+  // Master Pilot Reset confirmation modal state
+  const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [resetConfirmText, setResetConfirmText] = useState('');
+  const [resettingPilot, setResettingPilot] = useState(false);
+  const [resetSuccessMsg, setResetSuccessMsg] = useState<string | null>(null);
+  const [resetErrorMsg, setResetErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     setTimerEnabled(systemConfig.competitionTimerEnabled);
@@ -271,6 +286,45 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setDocError(err instanceof Error ? err.message : 'Unable to remove document.');
     }
   };
+
+  const handleConfirmMasterReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (resetConfirmText.trim().toUpperCase() !== 'RESET PILOT') {
+      setResetErrorMsg('Please type RESET PILOT exactly to confirm.');
+      return;
+    }
+    setResettingPilot(true);
+    setResetErrorMsg(null);
+    setResetSuccessMsg(null);
+    try {
+      const { nextEpoch } = await triggerMasterPilotResetAsAdmin({
+        admin,
+        currentConfig: systemConfig,
+      });
+      setStoredClientPilotEpoch(nextEpoch);
+      clearAllPlayerLocalStorage({ preserveAdminSession: true });
+      setRuns([]);
+      setResetModalOpen(false);
+      setResetConfirmText('');
+      setResetSuccessMsg(
+        `Master Pilot Reset complete (Epoch #${nextEpoch}). All player progress, badges, rankings, speed runs, harvests, and store orders have been reset to zero across all devices.`
+      );
+    } catch (err) {
+      setResetErrorMsg(
+        err instanceof Error ? err.message : 'Failed to execute Master Pilot Reset.'
+      );
+    } finally {
+      setResettingPilot(false);
+    }
+  };
+
+  const lastResetLabel =
+    systemConfig.pilotResetAtMs > 0
+      ? new Date(systemConfig.pilotResetAtMs).toLocaleString('en-ZA', {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        })
+      : 'Never reset yet';
 
   return (
     <div className="fixed inset-0 z-40 overflow-y-auto bg-slate-950 text-slate-100">
@@ -927,9 +981,176 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             </div>
           </div>
         </section>
+
+        {/* Pilot Launch Danger Zone: Master Reset Player Data */}
+        <section className="rounded-2xl bg-slate-900/90 border border-rose-500/40 p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1 max-w-2xl">
+              <div className="flex items-center gap-2 text-rose-400 text-xs font-mono uppercase tracking-wider font-bold">
+                <RotateCcw className="w-4 h-4" />
+                <span>Pilot Launch · Master Player Data Reset</span>
+              </div>
+              <h2 className="text-lg font-bold text-white">
+                Reset All Player Data to a Fresh Blank Slate
+              </h2>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Starts every learner and parent back at zero for pilot launch across all devices — without altering the app build, Admin account, global rules, banners, uploaded documents, or Sponsor Slot assignments.
+              </p>
+            </div>
+
+            <div className="flex flex-col items-start sm:items-end gap-2 shrink-0">
+              <div className="rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-[11px] font-mono text-slate-300 tabular-nums">
+                <div>Pilot Epoch: <span className="text-white font-bold">#{systemConfig.pilotEpoch}</span></div>
+                <div className="text-slate-400 mt-0.5">Last Reset: {lastResetLabel}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setResetConfirmText('');
+                  setResetErrorMsg(null);
+                  setResetModalOpen(true);
+                }}
+                className="inline-flex items-center gap-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white px-4 py-2.5 text-xs font-bold cursor-pointer transition-colors"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Master Reset Player Data</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            <div className="rounded-xl bg-slate-950 border border-rose-500/25 p-3.5 space-y-1.5">
+              <p className="font-bold text-rose-300">What resets to zero immediately</p>
+              <ul className="text-slate-300 space-y-1 list-disc list-inside leading-relaxed">
+                <li>All student &amp; parent workshop progress, racks, crops, and Bio Lab state</li>
+                <li>All earned GameX Africa badges, timestamps, and portfolio notes</li>
+                <li>Leaderboard rankings, speed runs, harvests, and store orders/wallets</li>
+                <li>Active student &amp; parent browser sessions are signed out cleanly</li>
+              </ul>
+            </div>
+
+            <div className="rounded-xl bg-slate-950 border border-emerald-500/25 p-3.5 space-y-1.5">
+              <p className="font-bold text-emerald-300">What stays completely safe</p>
+              <ul className="text-slate-300 space-y-1 list-disc list-inside leading-relaxed">
+                <li>App build, 3D rooms, Bio Lab, weather alerts, and badge system</li>
+                <li>Your Primary Admin login &amp; active Admin session</li>
+                <li>Global timer/compost/solar rules and scheduled banners</li>
+                <li>Uploaded guides/curriculum docs, Sponsor Slots, and care bundles</li>
+              </ul>
+            </div>
+          </div>
+
+          <p className="text-[11px] text-slate-400">
+            Note: Email/password credentials inside Firebase Authentication cannot be deleted from a browser without server-side Admin SDK privileges, so returning accounts remain valid to sign in—and automatically reset to zero game state when they return.
+          </p>
+
+          {resetSuccessMsg && (
+            <div className="rounded-xl bg-emerald-950/60 border border-emerald-500/45 px-3.5 py-2.5 text-xs text-emerald-200 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>{resetSuccessMsg}</span>
+            </div>
+          )}
+          {resetErrorMsg && !resetModalOpen && (
+            <p className="text-xs text-rose-400 font-medium">{resetErrorMsg}</p>
+          )}
+        </section>
         </>
         )}
       </main>
+
+      {/* Two-step typed confirmation modal for Master Pilot Reset */}
+      {resetModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="master-reset-dialog-title"
+        >
+          <form
+            onSubmit={handleConfirmMasterReset}
+            className="w-full max-w-md rounded-2xl bg-slate-900 border border-rose-500/50 shadow-2xl p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="h-9 w-9 rounded-xl bg-rose-500/15 border border-rose-500/40 flex items-center justify-center text-rose-400 shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3
+                    id="master-reset-dialog-title"
+                    className="text-base font-extrabold text-white"
+                  >
+                    Confirm Master Pilot Reset
+                  </h3>
+                  <p className="text-[11px] font-mono text-rose-300">
+                    Epoch #{systemConfig.pilotEpoch} → #{systemConfig.pilotEpoch + 1}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={resettingPilot}
+                onClick={() => setResetModalOpen(false)}
+                aria-label="Close reset confirmation"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-300 leading-relaxed">
+              This will immediately wipe every player&apos;s active progress, badges, leaderboard scores, harvests, speed runs, and store orders to zero across all connected devices. Your Admin account, app build, rules, banners, documents, and Sponsor Slots will not be touched.
+            </p>
+
+            <div>
+              <label
+                htmlFor="master-reset-confirm-input"
+                className="block text-xs font-semibold text-slate-200 mb-1.5"
+              >
+                Type <span className="font-mono text-rose-300 font-bold">RESET PILOT</span> to confirm
+              </label>
+              <input
+                id="master-reset-confirm-input"
+                type="text"
+                autoComplete="off"
+                value={resetConfirmText}
+                onChange={(e) => {
+                  setResetConfirmText(e.target.value);
+                  if (resetErrorMsg) setResetErrorMsg(null);
+                }}
+                placeholder="RESET PILOT"
+                className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm font-mono text-white placeholder-slate-600 focus:outline-none focus:border-rose-500"
+              />
+            </div>
+
+            {resetErrorMsg && (
+              <p className="text-xs text-rose-400 font-medium">{resetErrorMsg}</p>
+            )}
+
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={resettingPilot}
+                onClick={() => setResetModalOpen(false)}
+                className="rounded-xl border border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-200 px-4 py-2 text-xs font-semibold cursor-pointer transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  resettingPilot ||
+                  resetConfirmText.trim().toUpperCase() !== 'RESET PILOT'
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:bg-slate-800 disabled:text-slate-500 text-white px-4 py-2 text-xs font-bold cursor-pointer transition-colors"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{resettingPilot ? 'Resetting Pilot...' : 'Reset All Player Data'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };
